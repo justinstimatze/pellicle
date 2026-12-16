@@ -47,11 +47,11 @@ func TestInjectOrdersFirmestFirst(t *testing.T) {
 		{Name: "High", Weight: 5, Rule: "high.", Over: "speed", Unless: "asked"},
 		{Name: "Low2", Weight: 2, Rule: "low2."},
 	})
-	want := Preamble + "\n- High (5/5): wins over speed; not when asked. high.\n- Low (2/5). low.\n- Low2 (2/5). low2."
+	want := Preamble + "\nValue set " + SetID([]Item{{Name: "Low", Weight: 2, Rule: "low."}, {Name: "High", Weight: 5, Rule: "high.", Over: "speed", Unless: "asked"}, {Name: "Low2", Weight: 2, Rule: "low2."}}) + ":\n- High (5/5): wins over speed; not when asked. high.\n- Low (2/5). low.\n- Low2 (2/5). low2."
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
-	if !strings.HasPrefix(got, "This person's") {
+	if !strings.HasPrefix(got, "This person's standing values") {
 		t.Fatal("preamble missing")
 	}
 }

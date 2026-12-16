@@ -61,7 +61,7 @@ func main() {
 			if items == nil {
 				items = []values.Item{}
 			}
-			_ = json.NewEncoder(os.Stdout).Encode(values.File{Version: 1, Items: items})
+			_ = json.NewEncoder(os.Stdout).Encode(values.File{Version: 1, SetID: values.SetID(items), Items: items})
 			return
 		}
 		if len(items) == 0 {
