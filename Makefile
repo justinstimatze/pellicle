@@ -20,12 +20,14 @@ LDFLAGS := -X main.version=$(VERSION)
 install: build
 	go install -ldflags "$(LDFLAGS)" ./cmd/render-status
 	go install -ldflags "$(LDFLAGS)" ./cmd/lint-content
+	go install -ldflags "$(LDFLAGS)" ./cmd/pellicle
 
 # Build local ./render-status and ./lint-content binaries with the version
 # baked in.
 build:
 	go build -ldflags "$(LDFLAGS)" -o render-status ./cmd/render-status
 	go build -ldflags "$(LDFLAGS)" -o lint-content ./cmd/lint-content
+	go build -ldflags "$(LDFLAGS)" -o pellicle ./cmd/pellicle
 
 test:
 	go test ./...
