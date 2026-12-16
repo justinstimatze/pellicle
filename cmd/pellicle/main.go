@@ -3,7 +3,7 @@
 //
 //	pellicle values inject   SessionStart hook: reads the hook's JSON on stdin,
 //	                         prints the values as additionalContext
-//	pellicle values list     prints the values
+//	pellicle values list     prints the values; --json for other tools
 //
 // The values file is $PELLICLE_VALUES, else $XDG_DATA_HOME/pellicle/values.json.
 // Injection is skipped while a file named "off" sits beside it, and for any
@@ -39,7 +39,7 @@ func buildVersion() string {
 	return version
 }
 
-const usage = "usage: pellicle values inject|list\n       pellicle --version\n"
+const usage = "usage: pellicle values inject|list [--json]\n       pellicle --version\n"
 
 func main() {
 	args := os.Args[1:]
@@ -51,11 +51,18 @@ func main() {
 			// A SessionStart hook must never block a session: report and exit 0.
 			fmt.Fprintln(os.Stderr, "pellicle:", err)
 		}
-	case len(args) == 2 && args[0] == "values" && args[1] == "list":
+	case (len(args) == 2 || len(args) == 3 && args[2] == "--json") && args[0] == "values" && args[1] == "list":
 		items, err := values.Load(values.Path())
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "pellicle:", err)
 			os.Exit(1)
+		}
+		if len(args) == 3 {
+			if items == nil {
+				items = []values.Item{}
+			}
+			_ = json.NewEncoder(os.Stdout).Encode(values.File{Version: 1, Items: items})
+			return
 		}
 		if len(items) == 0 {
 			fmt.Println("no values in", values.Path())
