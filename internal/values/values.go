@@ -71,7 +71,7 @@ func Load(path string) ([]Item, error) {
 }
 
 // Preamble introduces the list to the model.
-const Preamble = "This person's working assumptions, learned from corrections they made in earlier sessions. Each says what wins over what, and when it does not hold; the number (1 to 5) is how firmly to hold it when nothing else decides. The person's words in this session win where they differ. When you hand work to another agent, put the values that bear on its task in the brief and ask it to raise any conflict with them before it starts; give none to a reviewer meant to judge cold. `pellicle values list` prints them."
+const Preamble = "This person's working assumptions, learned from corrections they made in earlier sessions. Each says what wins over what, and when it does not hold; the number (1 to 5) is how firmly to hold it when nothing else decides. The person's words in this session win where they differ. When you hand work to another agent, put the values that bear on its task in the brief and ask it to raise any conflict with them before it starts and, in its report, to name each value that decided something and where it traded one away; give none to a reviewer meant to judge cold. `pellicle values list` prints them."
 
 // Inject renders the values for a session's context, firmest first.
 func Inject(items []Item) string {
