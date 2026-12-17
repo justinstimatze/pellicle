@@ -1,6 +1,6 @@
 {
   "name": "pellicle",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Your standing values from pellicle at a glance: /values opens a read-only pane, and Claude can change a value when you ask.",
   "author": { "name": "justinstimatze" },
   "types": "./types/index.d.ts",

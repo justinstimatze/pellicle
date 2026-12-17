@@ -5,6 +5,8 @@ Versions come from `git describe --tags` (see `Makefile`).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-16
+
 ### Fixed
 
 - No command waits forever on stdin: hooks and `values inject` give up after
