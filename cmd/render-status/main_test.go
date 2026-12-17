@@ -808,7 +808,7 @@ func TestLoadToolTallySameGoalPreservesCountAndDoesNotWrite(t *testing.T) {
 	if err := os.Chmod(path, 0o400); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(path, 0o600) })
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 
 	tc, err := loadToolTally(path, "steady goal", 9999)
 	if err != nil {

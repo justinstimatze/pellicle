@@ -368,13 +368,16 @@ func appendHistory(path string, ratio *float64, calls *int) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	line, err := json.Marshal(historyPoint{Time: time.Now().Unix(), Ratio: ratio, Calls: calls})
 	if err != nil {
+		_ = f.Close()
 		return err
 	}
-	_, err = fmt.Fprintln(f, string(line))
-	return err
+	if _, err := fmt.Fprintln(f, string(line)); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // readHistory returns every point in path, oldest first, both series still
@@ -558,19 +561,19 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	_, writeErr := tmp.Write(data)
 	closeErr := tmp.Close()
 	if writeErr != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath) // best effort: the write already failed
 		return writeErr
 	}
 	if closeErr != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath) // best effort: the write already failed
 		return closeErr
 	}
 	if err := os.Chmod(tmpPath, perm); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath) // best effort: the write already failed
 		return err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath) // best effort: the write already failed
 		return err
 	}
 	return nil
