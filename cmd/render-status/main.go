@@ -555,6 +555,11 @@ func cappedContributions(d statusdata.StatusData) []statusdata.Contribution {
 // recover from -- a contribution missing pushing/constraining/a valid
 // durability -- against the already-capped view (cappedContributions).
 func validateStatusData(d statusdata.StatusData) error {
+	for _, f := range statusdata.ExtractFields(d) {
+		if strings.Contains(f.Text, "REPLACE ME") {
+			return fmt.Errorf("%s still holds the starter text from -init; write real content first", f.Label)
+		}
+	}
 	for _, c := range cappedContributions(d) {
 		if len(c.Pushing) == 0 {
 			return fmt.Errorf("contribution %q: pushing must name at least one factor", c.Decision)

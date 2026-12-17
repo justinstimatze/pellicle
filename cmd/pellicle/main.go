@@ -51,6 +51,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, now time.Time
 	case len(args) == 1 && (args[0] == "--version" || args[0] == "-v"):
 		_, _ = fmt.Fprintln(stdout, buildVersion())
 	case len(args) == 2 && args[0] == "values" && args[1] == "inject":
+		if f, ok := stdin.(*os.File); ok {
+			// Run by hand at a terminal there is no hook input to wait for.
+			if fi, err := f.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+				stdin = strings.NewReader("")
+			}
+		}
 		if err := inject(stdin, stdout, values.Path(), os.Getenv("PELLICLE_VALUES_SKIP"), now); err != nil {
 			// A SessionStart hook must never block a session: report and exit 0.
 			_, _ = fmt.Fprintln(stderr, "pellicle:", err)
@@ -94,6 +100,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, now time.Time
 			r.Items = []values.Item{}
 		}
 		_ = json.NewEncoder(stdout).Encode(r)
+		if len(r.Done) == 0 && len(r.Missed) > 0 {
+			_, _ = fmt.Fprintln(stderr, "pellicle: nothing changed; no value named", strings.Join(r.Missed, ", "))
+			return 1
+		}
 	case len(args) >= 1 && args[0] == "install":
 		return installCmd(args[1:], stdout, stderr, now)
 	default:
@@ -200,6 +210,6 @@ func installCmd(args []string, stdout, stderr io.Writer, now time.Time) int {
 		}
 		_, _ = fmt.Fprintf(stdout, "%s %s%s: %s\n", verb, h.Event, m, h.Command)
 	}
-	_, _ = fmt.Fprintf(stdout, "%d of %d pellicle hooks already in %s\n", len(want)-len(got), len(want), *settings)
+	_, _ = fmt.Fprintf(stdout, "%s %d, %d of %d were already in %s\n", verb, len(got), len(want)-len(got), len(want), *settings)
 	return 0
 }

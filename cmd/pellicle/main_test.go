@@ -82,6 +82,9 @@ func TestRunListSetVersion(t *testing.T) {
 	if code := run([]string{"values", "list"}, nil, &out, &errb, time.Now()); code != 0 || !strings.Contains(out.String(), "Value set "+r.SetID) {
 		t.Fatalf("list: %q", out.String())
 	}
+	if code := run([]string{"values", "set"}, strings.NewReader(`{"remove":["Nope"]}`), &out, &errb, time.Now()); code != 1 {
+		t.Fatal("a change that matched nothing exited 0")
+	}
 	if code := run([]string{"values", "set"}, strings.NewReader("not json"), &out, &errb, time.Now()); code != 2 {
 		t.Fatal("bad change accepted")
 	}
@@ -115,16 +118,16 @@ func TestInstallDryRunThenApply(t *testing.T) {
 	if code := run([]string{"install", "--dry-run", "--dir", dir, "--settings", settings}, nil, &out, &errb, time.Now()); code != 0 {
 		t.Fatalf("dry run %d: %s", code, errb.String())
 	}
-	if _, err := os.Stat(settings); err == nil || strings.Count(out.String(), "would add") != 6 {
+	if _, err := os.Stat(settings); err == nil || strings.Count(out.String(), "would add") != 7 {
 		t.Fatalf("dry run wrote or planned wrong: %s", out.String())
 	}
 	out.Reset()
-	if code := run([]string{"install", "--dir", dir, "--settings", settings}, nil, &out, &errb, time.Now()); code != 0 || strings.Count(out.String(), "added") != 6 {
+	if code := run([]string{"install", "--dir", dir, "--settings", settings}, nil, &out, &errb, time.Now()); code != 0 || strings.Count(out.String(), "added") != 7 {
 		t.Fatalf("install %d: %s %s", code, out.String(), errb.String())
 	}
 	out.Reset()
 	_ = run([]string{"install", "--dir", dir, "--settings", settings}, nil, &out, &errb, time.Now())
-	if !strings.Contains(out.String(), "6 of 6 pellicle hooks already in") {
+	if !strings.Contains(out.String(), "added 0, 6 of 6 were already in") {
 		t.Fatalf("second install: %s", out.String())
 	}
 	if code := run([]string{"install", "--dir", t.TempDir(), "--settings", settings}, nil, &out, &errb, time.Now()); code != 1 {
