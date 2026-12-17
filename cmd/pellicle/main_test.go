@@ -104,3 +104,30 @@ func TestInjectNeverFailsOnABrokenFile(t *testing.T) {
 		t.Fatalf("code %d out %q err %q", code, out.String(), errb.String())
 	}
 }
+
+func TestInstallDryRunThenApply(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "status-fallback.sh"), nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(dir, "settings.json")
+	var out, errb bytes.Buffer
+	if code := run([]string{"install", "--dry-run", "--dir", dir, "--settings", settings}, nil, &out, &errb, time.Now()); code != 0 {
+		t.Fatalf("dry run %d: %s", code, errb.String())
+	}
+	if _, err := os.Stat(settings); err == nil || strings.Count(out.String(), "would add") != 6 {
+		t.Fatalf("dry run wrote or planned wrong: %s", out.String())
+	}
+	out.Reset()
+	if code := run([]string{"install", "--dir", dir, "--settings", settings}, nil, &out, &errb, time.Now()); code != 0 || strings.Count(out.String(), "added") != 6 {
+		t.Fatalf("install %d: %s %s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	_ = run([]string{"install", "--dir", dir, "--settings", settings}, nil, &out, &errb, time.Now())
+	if !strings.Contains(out.String(), "6 of 6 pellicle hooks already in") {
+		t.Fatalf("second install: %s", out.String())
+	}
+	if code := run([]string{"install", "--dir", t.TempDir(), "--settings", settings}, nil, &out, &errb, time.Now()); code != 1 {
+		t.Fatal("accepted a directory that is not a checkout")
+	}
+}

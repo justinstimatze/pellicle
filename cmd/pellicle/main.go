@@ -15,6 +15,7 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/justinstimatze/pellicle/internal/install"
 	"github.com/justinstimatze/pellicle/internal/values"
 )
 
@@ -40,7 +42,7 @@ func buildVersion() string {
 	return version
 }
 
-const usage = "usage: pellicle values inject|list [--json]|set\n       pellicle --version\n"
+const usage = "usage: pellicle values inject|list [--json]|set\n       pellicle install [--dry-run] [--dir CHECKOUT] [--settings FILE]\n       pellicle --version\n"
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, time.Now())) }
 
@@ -89,6 +91,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, now time.Time
 			r.Items = []values.Item{}
 		}
 		_ = json.NewEncoder(stdout).Encode(r)
+	case len(args) >= 1 && args[0] == "install":
+		return installCmd(args[1:], stdout, stderr, now)
 	default:
 		_, _ = fmt.Fprint(stderr, usage)
 		return 2
@@ -130,4 +134,66 @@ func inject(in io.Reader, out io.Writer, path, skip string, now time.Time) error
 			"additionalContext": values.Inject(items),
 		},
 	})
+}
+
+// installCmd merges pellicle's hooks into Claude Code's user settings. The
+// status hooks run from a checkout (they find render-status beside them);
+// the values hook runs this binary.
+func installCmd(args []string, stdout, stderr io.Writer, now time.Time) int {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dry := fs.Bool("dry-run", false, "print what would be added, change nothing")
+	dir := fs.String("dir", "", "pellicle checkout holding the status-*.sh hooks (default: current directory)")
+	home, _ := os.UserHomeDir()
+	settings := fs.String("settings", filepath.Join(home, ".claude", "settings.json"), "settings file to merge into")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *dir == "" {
+		*dir, _ = os.Getwd()
+	}
+	abs, err := filepath.Abs(*dir)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "pellicle:", err)
+		return 1
+	}
+	if _, err := os.Stat(filepath.Join(abs, "status-fallback.sh")); err != nil {
+		_, _ = fmt.Fprintf(stderr, "pellicle: %s is not a pellicle checkout (no status-fallback.sh); run from one or pass --dir\n", abs)
+		return 1
+	}
+	if _, err := os.Stat(filepath.Join(abs, "render-status")); err != nil {
+		_, _ = fmt.Fprintf(stderr, "pellicle: warning: no render-status in %s yet; run `make build` there, or the status hooks do nothing\n", abs)
+	}
+	bin, err := os.Executable()
+	if err == nil {
+		bin, err = filepath.EvalSymlinks(bin)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "pellicle:", err)
+		return 1
+	}
+	want := install.Hooks(abs, bin)
+	var got []install.Hook
+	if *dry {
+		got, err = install.Plan(*settings, want)
+	} else {
+		got, err = install.Apply(*settings, want, now)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "pellicle:", err)
+		return 1
+	}
+	verb := "added"
+	if *dry {
+		verb = "would add"
+	}
+	for _, h := range got {
+		m := ""
+		if h.Matcher != "" {
+			m = " [" + h.Matcher + "]"
+		}
+		_, _ = fmt.Fprintf(stdout, "%s %s%s: %s\n", verb, h.Event, m, h.Command)
+	}
+	_, _ = fmt.Fprintf(stdout, "%d of %d pellicle hooks already in %s\n", len(want)-len(got), len(want), *settings)
+	return 0
 }
