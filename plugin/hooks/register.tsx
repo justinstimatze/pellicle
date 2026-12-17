@@ -105,6 +105,16 @@ const propose = async ($: EngineInterface, said: string, model: string) => {
   })
 }
 
+/** Proposals saved by v0.1.0 were not private: makes an existing proposals directory 0700 and its files 0600. */
+const tightenProposals = async ($: EngineInterface) => {
+  const path = await read($, where)
+  if (path === '') return
+  const dir = path.replace(/[^/]+$/, 'proposals')
+  try {
+    await $.process.run(['sh', '-c', '[ -d "$1" ] || exit 0; chmod 700 "$1" && find "$1" -type f -exec chmod 600 {} +', 'pellicle', dir], { timeoutMs: 5000 })
+  } catch { /* the next start tries again */ }
+}
+
 const TOOL = {
   name: 'set',
   title: 'Standing values',
@@ -151,6 +161,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({ ...TOOL, isDeferred: false })
     isPerson = isCapturing && e.isInteractive === true
     await load($)
+    if (isCapturing) await tightenProposals($)
     return next(e)
   })
 

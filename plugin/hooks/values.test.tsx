@@ -120,7 +120,7 @@ const captureBody = async ($: Args[0], on: Args[1], isOn: boolean) => {
   const pel = fakePellicle(LIST)
   // The proposal is written by a umask-077 shell, so the file is 0600 and its directory 0700.
   on('process.run', ((h: unknown, e: Run & { argv: string[] }) => {
-    if (e.argv[0] === 'sh') {
+    if (e.argv[0] === 'sh' && !e.argv[2]!.includes('chmod')) {
       expect(e.argv[2]).toContain('umask 077')
       writes[e.argv[5]!] = e.init?.stdin ?? ''
       return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -180,4 +180,35 @@ test('pellicle is found in GOBIN when it is not on PATH', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /Alpha first/ })).toBeTruthy()
   expect(calls).toContain('/opt/gobin/pellicle')
   expect(calls).not.toContain('/home/x/go/bin/pellicle')
+})
+
+test('with capture on, an existing proposals directory is made private at start', { options: { captureCorrections: true } }, async ($, on) => {
+  const shells: string[][] = []
+  on('command.register', () => ({ value: { command: 'values' } }))
+  on('tool.register', () => ({ value: undefined as never }))
+  const pel = fakePellicle(LIST)
+  on('process.run', ((h: unknown, e: Run) => {
+    if (e.argv[0] === 'sh') {
+      shells.push([...e.argv])
+      return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    return pel.run(h, e)
+  }) as never)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(shells.length).toBe(1)
+  expect(shells[0]![2]).toContain('chmod 700 "$1"')
+  expect(shells[0]![2]).toContain('chmod 600')
+  expect(shells[0]![4]).toBe('/data/pellicle/proposals')
+})
+
+test('with capture off, start does not touch the proposals directory', async ($, on) => {
+  let shells = 0
+  on('command.register', () => ({ value: { command: 'values' } }))
+  on('tool.register', () => ({ value: undefined as never }))
+  const pel = fakePellicle(LIST)
+  on('process.run', ((h: unknown, e: Run) => { if (e.argv[0] === 'sh') shells++; return pel.run(h, e) }) as never)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(shells).toBe(0)
 })
