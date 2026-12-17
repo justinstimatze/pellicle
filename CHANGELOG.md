@@ -5,6 +5,8 @@ Versions come from `git describe --tags` (see `Makefile`).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-16
+
 ### Fixed
 
 - The Stop hook no longer rewrites `status-input.json` every turn. It now
