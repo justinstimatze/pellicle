@@ -237,7 +237,7 @@ else `~/.local/share/pellicle/values.json`:
 ```
 
 `weight` is 1-5 (5 holds unless the person says otherwise, 3 is the default,
-1-2 only break ties). Register the injector once:
+1-2 only break ties). `pellicle install` registers the injector; by hand:
 
 ```json
 {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "pellicle values inject"}]}]}}
