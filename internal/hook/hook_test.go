@@ -1,0 +1,336 @@
+package hook
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// project makes a temp working directory, optionally holding a
+// status-input.json, and chdirs into it.
+func project(t *testing.T, input string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if input != "" {
+		if err := os.WriteFile(filepath.Join(dir, statusInputName), []byte(input), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+	real, _ := filepath.EvalSymlinks(dir)
+	t.Chdir(real)
+	return real
+}
+
+func run(t *testing.T, name, stdin string) string {
+	t.Helper()
+	var out strings.Builder
+	if !Run(name, strings.NewReader(stdin), &out) {
+		t.Fatalf("unknown hook %q", name)
+	}
+	return out.String()
+}
+
+func TestUnknownHook(t *testing.T) {
+	if Run("nope", strings.NewReader(""), &strings.Builder{}) {
+		t.Fatal("unknown name reported known")
+	}
+}
+
+func TestNoOptInIsSilentForEveryHook(t *testing.T) {
+	project(t, "")
+	for _, n := range Names {
+		if got := run(t, n, `{"tool_input":{"command":"x","file_path":"y"}}`); got != "" {
+			t.Errorf("%s printed %q without a status-input.json", n, got)
+		}
+	}
+	if _, err := os.Stat(statusFileName); err == nil {
+		t.Error("stop created status.txt")
+	}
+	if _, err := os.Stat(countFileName); err == nil {
+		t.Error("tool-count created a count file")
+	}
+}
+
+func TestBashGate(t *testing.T) {
+	risky := `{"consequences":[{"next":"old","leads_to":"x","risky":true,"risky_command":"rm"},{"next":"push it","leads_to":"prod changes","risky":true,"risky_command":"push --force"}]}`
+	cases := []struct {
+		name, input, stdin string
+		ask                bool
+	}{
+		{"match", risky, `{"tool_input":{"command":"git push --force origin"}}`, true},
+		{"older risky entry ignored", risky, `{"tool_input":{"command":"rm -rf x"}}`, false},
+		{"no match", risky, `{"tool_input":{"command":"git status"}}`, false},
+		{"literal not regex", strings.Replace(risky, "push --force", "a.c", 1), `{"tool_input":{"command":"abc"}}`, false},
+		{"not risky", strings.Replace(risky, `"risky":true,"risky_command":"push`, `"risky":false,"risky_command":"push`, 1), `{"tool_input":{"command":"git push --force"}}`, false},
+		{"risky as string true", `{"consequences":[{"next":"n","leads_to":"l","risky":"true","risky_command":"zz"}]}`, `{"tool_input":{"command":"zz"}}`, true},
+		{"no command", risky, `{"tool_input":{}}`, false},
+		{"empty pattern", `{"consequences":[{"risky":true,"risky_command":""}]}`, `{"tool_input":{"command":"x"}}`, false},
+		{"no consequences", `{"context":["a"]}`, `{"tool_input":{"command":"x"}}`, false},
+		{"bad input json", `{nope`, `{"tool_input":{"command":"x"}}`, false},
+		{"bad stdin", risky, `not json`, false},
+		{"empty stdin", risky, ``, false},
+	}
+	for _, c := range cases {
+		project(t, c.input)
+		got := run(t, "bash-gate", c.stdin)
+		if !c.ask {
+			if got != "" {
+				t.Errorf("%s: printed %q", c.name, got)
+			}
+			continue
+		}
+		var m map[string]map[string]string
+		if err := json.Unmarshal([]byte(got), &m); err != nil {
+			t.Errorf("%s: output %q: %v", c.name, got, err)
+			continue
+		}
+		h := m["hookSpecificOutput"]
+		if h["hookEventName"] != "PreToolUse" || h["permissionDecision"] != "ask" || !strings.HasPrefix(h["permissionDecisionReason"], "pellicle flagged this: ") {
+			t.Errorf("%s: %v", c.name, h)
+		}
+	}
+	project(t, risky)
+	if got := run(t, "bash-gate", `{"tool_input":{"command":"git push --force"}}`); !strings.Contains(got, "pellicle flagged this: push it -- prod changes") {
+		t.Errorf("reason text: %q", got)
+	}
+}
+
+func TestToolCount(t *testing.T) {
+	cases := []struct {
+		name, before string
+		count        float64 // expected after; 0 = file unchanged
+		goal         string
+	}{
+		{"missing file", "", 1, ""},
+		{"increments", `{"goal":"g","count":4,"since":100}`, 5, "g"},
+		{"defaults missing fields", `{}`, 1, ""},
+		{"null goal", `{"goal":null,"count":2}`, 3, ""},
+		{"malformed left alone", `{nope`, 0, ""},
+		{"non-numeric count left alone", `{"goal":"g","count":"x","since":1}`, 0, ""},
+	}
+	for _, c := range cases {
+		dir := project(t, `{}`)
+		cf := filepath.Join(dir, countFileName)
+		if c.before != "" {
+			if err := os.WriteFile(cf, []byte(c.before), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := run(t, "tool-count", ""); got != "" {
+			t.Errorf("%s: printed %q", c.name, got)
+		}
+		b, _ := os.ReadFile(cf)
+		if c.count == 0 {
+			if string(b) != c.before {
+				t.Errorf("%s: file changed to %q", c.name, b)
+			}
+			continue
+		}
+		var v struct {
+			Goal  string
+			Count float64
+			Since float64
+		}
+		if err := json.Unmarshal(b, &v); err != nil || v.Count != c.count || v.Goal != c.goal || v.Since == 0 {
+			t.Errorf("%s: %q (%v)", c.name, b, err)
+		}
+		if strings.Contains(string(b), "2e") || strings.Contains(string(b), ".") {
+			t.Errorf("%s: numbers not plain integers: %q", c.name, b)
+		}
+		ents, _ := os.ReadDir(dir)
+		for _, e := range ents {
+			if strings.HasPrefix(e.Name(), countFileName+".") {
+				t.Errorf("%s: temp file left: %s", c.name, e.Name())
+			}
+		}
+	}
+	dir := project(t, `{}`)
+	if err := os.WriteFile(filepath.Join(dir, countFileName), []byte(`{"goal":"g","count":1,"since":7}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, "tool-count", "")
+	if b, _ := os.ReadFile(filepath.Join(dir, countFileName)); string(b) != `{"goal":"g","count":2,"since":7}`+"\n" {
+		t.Errorf("key order/format: %q", b)
+	}
+}
+
+func TestPrompt(t *testing.T) {
+	old := time.Now().Add(-8 * time.Minute)
+	cases := []struct {
+		name      string
+		input     bool
+		statusAge *time.Time
+		env       string
+		nudge     bool
+		mins      string
+	}{
+		{"no opt-in", false, nil, "", false, ""},
+		{"no status.txt", true, nil, "", true, "7+"},
+		{"fresh", true, ptr(time.Now()), "", false, ""},
+		{"stale", true, &old, "", true, "7+"},
+		{"custom threshold", true, &old, "10", false, ""},
+		{"custom threshold stale", true, &old, "3", true, "3+"},
+		{"bad env falls back", true, &old, "abc", true, "7+"},
+	}
+	for _, c := range cases {
+		in := ""
+		if c.input {
+			in = `{}`
+		}
+		dir := project(t, in)
+		if c.statusAge != nil {
+			p := filepath.Join(dir, statusFileName)
+			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(p, *c.statusAge, *c.statusAge); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("STALE_MINUTES", c.env)
+		got := run(t, "prompt", "")
+		if !c.nudge {
+			if got != "" {
+				t.Errorf("%s: printed %q", c.name, got)
+			}
+			continue
+		}
+		var m map[string]map[string]string
+		if err := json.Unmarshal([]byte(got), &m); err != nil {
+			t.Fatalf("%s: %q: %v", c.name, got, err)
+		}
+		h := m["hookSpecificOutput"]
+		if h["hookEventName"] != "UserPromptSubmit" || !strings.Contains(h["additionalContext"], "refreshed in "+c.mins+" min") || !strings.Contains(h["additionalContext"], "pellicle status render -out status.txt status-input.json") {
+			t.Errorf("%s: %v", c.name, h)
+		}
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestContentGate(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("w ", 25))
+	var ctx []string
+	for i := 0; i < 7; i++ {
+		ctx = append(ctx, `"`+long+`"`)
+	}
+	over7 := `{"context":[` + strings.Join(ctx, ",") + `]}`
+	over1 := `{"context":["` + long + `"]}`
+	clean := `{"context":["short"]}`
+	cases := []struct {
+		name, input, path string // path "" = the project's status-input.json
+		want              []string
+	}{
+		{"clean", clean, "", nil},
+		{"other file", over1, "/elsewhere/status-input.json", nil},
+		{"one over", over1, "", []string{"1 field(s) over", "(context[0])", "maxLineWords=20", "PostToolUse"}},
+		{"newest five, older tail", over7, "", []string{"7 field(s) over", "(context[2], context[3], context[4], context[5], context[6] (+2 older))"}},
+		{"unparseable", `{nope`, "", nil},
+	}
+	for _, c := range cases {
+		dir := project(t, c.input)
+		p := c.path
+		if p == "" {
+			p = filepath.Join(dir, statusInputName)
+		}
+		got := run(t, "content-gate", `{"tool_input":{"file_path":`+quote(p)+`}}`)
+		if c.want == nil {
+			if got != "" {
+				t.Errorf("%s: printed %q", c.name, got)
+			}
+			continue
+		}
+		for _, w := range c.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: missing %q in %q", c.name, w, got)
+			}
+		}
+		if strings.Count(got, "\n") != 1 {
+			t.Errorf("%s: not exactly one line: %q", c.name, got)
+		}
+	}
+	project(t, over1)
+	for _, in := range []string{``, `nope`, `{}`} {
+		if got := run(t, "content-gate", in); got != "" {
+			t.Errorf("stdin %q printed %q", in, got)
+		}
+	}
+}
+
+func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+func TestStop(t *testing.T) {
+	good := `{"context":["a real fact"],"contributions":[],"consequences":[]}`
+	cases := []struct {
+		name, input string
+		want        []string
+	}{
+		{"no opt-in", "", nil},
+		{"renders real content", good, []string{"a real fact"}},
+		{"empty falls back to git facts", `{}`, []string{"no-git, 0 uncommitted, "}},
+		{"invalid contribution falls back", `{"context":["c"],"contributions":[{"decision":"d"}]}`, []string{"uncommitted"}},
+		{"unparseable falls back", `{nope`, []string{"uncommitted"}},
+	}
+	for _, c := range cases {
+		dir := project(t, c.input)
+		t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
+		got := run(t, "stop", `{}`)
+		if c.want == nil {
+			if got != "" {
+				t.Errorf("%s: printed %q", c.name, got)
+			}
+			continue
+		}
+		var m map[string]string
+		if err := json.Unmarshal([]byte(got), &m); err != nil || len(m) != 1 || strings.Count(got, "\n") != 1 {
+			t.Fatalf("%s: want one object on one line, got %q (%v)", c.name, got, err)
+		}
+		st, _ := os.ReadFile(filepath.Join(dir, statusFileName))
+		if m["systemMessage"] != string(st) {
+			t.Errorf("%s: systemMessage differs from status.txt", c.name)
+		}
+		for _, w := range c.want {
+			if !strings.Contains(m["systemMessage"], w) {
+				t.Errorf("%s: missing %q in %q", c.name, w, m["systemMessage"])
+			}
+		}
+	}
+}
+
+func TestStopFallbackInGitRepoShowsLastCommit(t *testing.T) {
+	dir := project(t, `{}`)
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first thing"}} {
+		cmd := execGit(dir, args...)
+		if err := cmd.Run(); err != nil {
+			t.Skip("git unavailable:", err)
+		}
+	}
+	got := run(t, "stop", `{}`)
+	for _, w := range []string{"main, 1 uncommitted", "last commit: first thing (", "ago)"} {
+		// status-input.json itself is the one untracked file.
+		if !strings.Contains(got, w) {
+			t.Errorf("missing %q in %q", w, got)
+		}
+	}
+}
+
+func TestStopPrunesInputAndDoesNotPrintOnRenderFailureWithoutStatus(t *testing.T) {
+	dir := project(t, `{"context":["1","2","3","4","5","6","7","8"]}`)
+	run(t, "stop", `{}`)
+	b, _ := os.ReadFile(filepath.Join(dir, statusInputName))
+	if strings.Contains(string(b), `"1"`) {
+		t.Errorf("input not pruned to the newest entries: %s", b)
+	}
+}
+
+func execGit(dir string, args ...string) *exec.Cmd {
+	c := exec.Command("git", args...)
+	c.Dir = dir
+	return c
+}

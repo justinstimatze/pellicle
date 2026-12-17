@@ -1,7 +1,10 @@
-// Package install merges pellicle's hooks into a Claude Code settings file.
-// It only ever adds: an event that already runs a hook naming the same
-// script (or `values inject`) is left as it is, so a hand-wrapped
-// entry survives. Every other byte of meaning in the file is kept, in order.
+// Package install merges pellicle's hooks into a Claude Code settings file,
+// checks them, and removes them. Install only ever adds: an event that
+// already runs a hook naming the same `hook <name>` (or the old script of
+// that name, or `values inject`) is left as it is, so a hand-wrapped entry
+// survives. Uninstall only removes entries whose command is exactly what
+// install would write. Every other byte of meaning in the file is kept, in
+// order.
 package install
 
 import (
@@ -19,23 +22,24 @@ import (
 type Hook struct {
 	Event   string // e.g. "Stop"
 	Matcher string // "" for none
-	Marker  string // substring that identifies it in an existing command
+	Name    string // short name, as `pellicle hook <name>`; "values inject" for the values hook
+	Marker  string // substring that identifies the new form in an existing command
+	Legacy  string // script name of the pre-binary form, "" if none
 	Command string
 }
 
-// Hooks lists pellicle's hooks for a checkout at dir and the pellicle
-// binary at bin. Script hooks are wrapped so a failure never blocks a turn.
-func Hooks(dir, bin string) []Hook {
-	script := func(event, matcher, name string) Hook {
-		return Hook{event, matcher, name, shellQuote(filepath.Join(dir, name)) + " 2>/dev/null || true"}
+// Hooks lists pellicle's hooks for the pellicle binary at bin.
+func Hooks(bin string) []Hook {
+	h := func(event, matcher, name, legacy string) Hook {
+		return Hook{event, matcher, name, "hook " + name, legacy, shellQuote(bin) + " hook " + name}
 	}
 	return []Hook{
-		{"SessionStart", "", "values inject", shellQuote(bin) + " values inject"},
-		script("Stop", "", "status-fallback.sh"),
-		script("UserPromptSubmit", "", "status-reminder.sh"),
-		script("PreToolUse", "Bash", "status-risk-gate.sh"),
-		script("PostToolUse", "", "status-tool-count.sh"),
-		script("PostToolUse", "Edit|Write", "status-content-gate.sh"),
+		{"SessionStart", "", "values inject", "values inject", "", shellQuote(bin) + " values inject"},
+		h("Stop", "", "stop", "status-fallback.sh"),
+		h("UserPromptSubmit", "", "prompt", "status-reminder.sh"),
+		h("PreToolUse", "Bash", "bash-gate", "status-risk-gate.sh"),
+		h("PostToolUse", "", "tool-count", "status-tool-count.sh"),
+		h("PostToolUse", "Edit|Write", "content-gate", "status-content-gate.sh"),
 	}
 }
 
@@ -58,7 +62,7 @@ func Plan(path string, want []Hook) ([]Hook, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !has(groups, h.Marker) {
+		if !has(groups, h.Marker) && (h.Legacy == "" || !has(groups, h.Legacy)) {
 			missing = append(missing, h)
 		}
 	}
@@ -68,10 +72,7 @@ func Plan(path string, want []Hook) ([]Hook, error) {
 // Apply adds the missing hooks to settings at path, keeping a timestamped
 // backup of the old file, and writes atomically. It returns what it added.
 func Apply(path string, want []Hook, now time.Time) ([]Hook, error) {
-	// Write through a symlink to its target, so dotfile managers keep working.
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
-	}
+	path = resolve(path)
 	missing, err := Plan(path, want)
 	if err != nil || len(missing) == 0 {
 		return nil, err
@@ -101,10 +102,119 @@ func Apply(path string, want []Hook, now time.Time) ([]Hook, error) {
 		hooks.set(h.Event, encode(groups))
 	}
 	root.set("hooks", encode(hooks))
+	if err := write(path, root, now); err != nil {
+		return nil, err
+	}
+	return missing, nil
+}
+
+// Remove deletes the entries whose command is exactly a wanted hook's
+// command, never a hand-wrapped one, keeping a backup like Apply. A group
+// left with no hooks is dropped, and so is an event left with no groups. With
+// dry set it only reports. It returns what it removed (or would remove).
+func Remove(path string, want []Hook, now time.Time, dry bool) ([]Hook, error) {
+	path = resolve(path)
+	root, err := read(path)
+	if err != nil {
+		return nil, err
+	}
+	hooks, err := child(root, "hooks")
+	if err != nil {
+		return nil, err
+	}
+	var removed []Hook
+	for _, h := range want {
+		groups, err := events(hooks, h.Event)
+		if err != nil {
+			return nil, err
+		}
+		var kept []json.RawMessage
+		hit := false
+		for _, g := range groups {
+			ng, n, err := dropCommand(g, h.Command)
+			if err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				hit = true
+			}
+			if ng != nil {
+				kept = append(kept, ng)
+			}
+		}
+		if !hit {
+			continue
+		}
+		removed = append(removed, h)
+		if len(kept) == 0 {
+			hooks.del(h.Event)
+		} else {
+			hooks.set(h.Event, encode(kept))
+		}
+	}
+	if dry || len(removed) == 0 {
+		return removed, nil
+	}
+	root.set("hooks", encode(hooks))
+	if err := write(path, root, now); err != nil {
+		return nil, err
+	}
+	return removed, nil
+}
+
+// dropCommand removes hooks running exactly command from one group. It
+// returns the group to keep (nil when nothing is left in it) and how many it
+// dropped; a group it did not touch comes back byte for byte.
+func dropCommand(g json.RawMessage, command string) (json.RawMessage, int, error) {
+	var o object
+	if json.Unmarshal(g, &o) != nil {
+		return g, 0, nil // not an object we understand: leave it alone
+	}
+	raw, ok := o.get("hooks")
+	if !ok {
+		return g, 0, nil
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil {
+		return g, 0, nil
+	}
+	var keep []json.RawMessage
+	for _, h := range list {
+		var c struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal(h, &c) == nil && c.Command == command {
+			continue
+		}
+		keep = append(keep, h)
+	}
+	n := len(list) - len(keep)
+	if n == 0 {
+		return g, 0, nil
+	}
+	if len(keep) == 0 {
+		return nil, n, nil
+	}
+	o.set("hooks", encode(keep))
+	return encode(o), n, nil
+}
+
+// resolve writes through a symlink to its target, so dotfile managers keep
+// working.
+func resolve(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
+}
+
+// write indents root, keeps a timestamped backup of the old file, and writes
+// atomically, keeping the file's mode.
+func write(path string, root *object, now time.Time) error {
 	raw := encode(root)
 	var out bytes.Buffer
 	if err := json.Indent(&out, raw, "", "  "); err != nil {
-		return nil, err
+		return err
 	}
 	out.WriteByte('\n')
 	mode := os.FileMode(0o644)
@@ -113,15 +223,15 @@ func Apply(path string, want []Hook, now time.Time) ([]Hook, error) {
 	}
 	if old, err := os.ReadFile(path); err == nil {
 		if err := os.WriteFile(fmt.Sprintf("%s.bak-pellicle-%s", path, now.Format("20060102-150405")), old, 0o600); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
+		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".settings-*.json")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	_, werr := tmp.Write(out.Bytes())
 	if cerr := tmp.Close(); werr == nil {
@@ -135,13 +245,84 @@ func Apply(path string, want []Hook, now time.Time) ([]Hook, error) {
 	}
 	if werr != nil {
 		_ = os.Remove(tmp.Name()) // best effort: the write already failed
-		return nil, werr
 	}
-	return missing, nil
+	return werr
 }
 
-// encode marshals without HTML escaping, so "2>/dev/null" stays readable
-// and the person's own commands come back byte for byte.
+// State is how one hook stands in a settings file.
+type State struct {
+	Hook   Hook
+	Wired  bool   // the new `hook <name>` form is present
+	Legacy bool   // only the old script form is present
+	Path   string // legacy script path, as the command names it
+	Exists bool   // that path exists
+}
+
+// Check reports where each wanted hook stands in the settings at path. A
+// missing file leaves every hook missing.
+func Check(path string, want []Hook) ([]State, error) {
+	root, err := read(resolve(path))
+	if err != nil {
+		return nil, err
+	}
+	hooks, err := child(root, "hooks")
+	if err != nil {
+		return nil, err
+	}
+	var out []State
+	for _, h := range want {
+		groups, err := events(hooks, h.Event)
+		if err != nil {
+			return nil, err
+		}
+		st := State{Hook: h}
+		switch {
+		case has(groups, h.Marker):
+			st.Wired = true
+		case h.Legacy != "" && has(groups, h.Legacy):
+			st.Legacy = true
+			st.Path = legacyPath(groups, h.Legacy)
+			_, err := os.Stat(st.Path)
+			st.Exists = st.Path != "" && err == nil
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+// legacyPath finds the script path in the first command that names script:
+// the whitespace- or quote-delimited token ending in its name.
+func legacyPath(groups []json.RawMessage, script string) string {
+	for _, g := range groups {
+		var v struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		}
+		if json.Unmarshal(g, &v) != nil {
+			continue
+		}
+		for _, h := range v.Hooks {
+			i := strings.Index(h.Command, script)
+			if i < 0 {
+				continue
+			}
+			end := i + len(script)
+			start := strings.LastIndexAny(h.Command[:i], " \t'\"=") + 1
+			p := h.Command[start:end]
+			if strings.HasPrefix(p, "~/") {
+				if home, err := os.UserHomeDir(); err == nil {
+					p = filepath.Join(home, p[2:])
+				}
+			}
+			return p
+		}
+	}
+	return ""
+}
+
+// encode marshals without HTML escaping, so the person's own commands come
+// back byte for byte.
 func encode(v any) json.RawMessage {
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)
@@ -227,6 +408,16 @@ func (o *object) set(k string, v json.RawMessage) {
 		}
 	}
 	o.keys, o.vals = append(o.keys, k), append(o.vals, v)
+}
+
+func (o *object) del(k string) {
+	for i, key := range o.keys {
+		if key == k {
+			o.keys = append(o.keys[:i], o.keys[i+1:]...)
+			o.vals = append(o.vals[:i], o.vals[i+1:]...)
+			return
+		}
+	}
 }
 
 func (o *object) UnmarshalJSON(b []byte) error {

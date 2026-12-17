@@ -108,29 +108,94 @@ func TestInjectNeverFailsOnABrokenFile(t *testing.T) {
 	}
 }
 
-func TestInstallDryRunThenApply(t *testing.T) {
+func TestInstallDoctorUninstall(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "status-fallback.sh"), nil, 0o700); err != nil {
+	t.Setenv("PELLICLE_VALUES", filepath.Join(dir, "values.json"))
+	settings := filepath.Join(dir, "settings.json")
+	do := func(args ...string) (int, string) {
+		var out, errb bytes.Buffer
+		code := run(append(args, "--settings", settings), nil, &out, &errb, time.Now())
+		return code, out.String() + errb.String()
+	}
+	if code, out := do("install", "--dry-run"); code != 0 || strings.Count(out, "would add") != 7 {
+		t.Fatalf("dry run %d: %s", code, out)
+	}
+	if _, err := os.Stat(settings); err == nil {
+		t.Fatal("dry run wrote the file")
+	}
+	if code, out := do("doctor"); code != 1 || strings.Count(out, "MISSING") != 6 {
+		t.Fatalf("doctor before install %d: %s", code, out)
+	}
+	if code, out := do("install"); code != 0 || strings.Count(out, "added") != 7 || strings.Contains(out, "2>/dev/null") {
+		t.Fatalf("install %d: %s", code, out)
+	}
+	if code, out := do("install"); code != 0 || !strings.Contains(out, "added 0, 6 of 6 were already in") {
+		t.Fatalf("second install %d: %s", code, out)
+	}
+	if code, out := do("doctor"); code != 0 || strings.Count(out, "wired\n") != 6 {
+		t.Fatalf("doctor after install %d: %s", code, out)
+	}
+	if code, out := do("uninstall", "--dry-run"); code != 0 || !strings.Contains(out, "would remove 6") {
+		t.Fatalf("uninstall dry run %d: %s", code, out)
+	}
+	if code, out := do("uninstall"); code != 0 || !strings.Contains(out, "removed 6") {
+		t.Fatalf("uninstall %d: %s", code, out)
+	}
+	if code, out := do("doctor"); code != 1 || strings.Count(out, "MISSING") != 6 {
+		t.Fatalf("doctor after uninstall %d: %s", code, out)
+	}
+}
+
+func TestDoctorReportsOldScriptsAndBrokenValues(t *testing.T) {
+	dir := t.TempDir()
+	vals := filepath.Join(dir, "values.json")
+	t.Setenv("PELLICLE_VALUES", vals)
+	if err := os.WriteFile(vals, []byte("{nope"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	settings := filepath.Join(dir, "settings.json")
+	gone := filepath.Join(dir, "status-fallback.sh")
+	body := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"'` + gone + `' 2>/dev/null || true"}]}]}}`
+	if err := os.WriteFile(settings, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var out, errb bytes.Buffer
-	if code := run([]string{"install", "--dry-run", "--dir", dir, "--settings", settings}, nil, &out, &errb, time.Now()); code != 0 {
-		t.Fatalf("dry run %d: %s", code, errb.String())
+	code := run([]string{"doctor", "--settings", settings}, nil, &out, &errb, time.Now())
+	if code != 1 || !strings.Contains(out.String(), "old script "+gone+" does not exist") || !strings.Contains(out.String(), "BROKEN   values file") {
+		t.Fatalf("doctor %d: %s", code, out.String())
 	}
-	if _, err := os.Stat(settings); err == nil || strings.Count(out.String(), "would add") != 7 {
-		t.Fatalf("dry run wrote or planned wrong: %s", out.String())
+	if err := os.WriteFile(gone, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vals, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	out.Reset()
-	if code := run([]string{"install", "--dir", dir, "--settings", settings}, nil, &out, &errb, time.Now()); code != 0 || strings.Count(out.String(), "added") != 7 {
-		t.Fatalf("install %d: %s %s", code, out.String(), errb.String())
+	run([]string{"doctor", "--settings", settings}, nil, &out, &errb, time.Now())
+	if !strings.Contains(out.String(), "wired through old script "+gone) {
+		t.Fatalf("doctor: %s", out.String())
+	}
+}
+
+func TestStatusAndHookDispatch(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	var out, errb bytes.Buffer
+	if code := run([]string{"status", "render", "-init"}, nil, &out, &errb, time.Now()); code != 0 || !strings.Contains(out.String(), "pellicle status render -out status.txt") {
+		t.Fatalf("-init %d: %s %s", code, out.String(), errb.String())
+	}
+	if code := run([]string{"status", "render", "-init"}, nil, &out, &errb, time.Now()); code != 1 {
+		t.Fatalf("second -init %d", code)
 	}
 	out.Reset()
-	_ = run([]string{"install", "--dir", dir, "--settings", settings}, nil, &out, &errb, time.Now())
-	if !strings.Contains(out.String(), "added 0, 6 of 6 were already in") {
-		t.Fatalf("second install: %s", out.String())
+	if code := run([]string{"status", "lint"}, nil, &out, &errb, time.Now()); code != 0 || !strings.Contains(out.String(), "clean") {
+		t.Fatalf("lint %d: %s %s", code, out.String(), errb.String())
 	}
-	if code := run([]string{"install", "--dir", t.TempDir(), "--settings", settings}, nil, &out, &errb, time.Now()); code != 1 {
-		t.Fatal("accepted a directory that is not a checkout")
+	out.Reset()
+	if code := run([]string{"hook", "prompt"}, strings.NewReader(""), &out, &errb, time.Now()); code != 0 || !strings.Contains(out.String(), "UserPromptSubmit") {
+		t.Fatalf("hook prompt %d: %s", code, out.String())
+	}
+	if code := run([]string{"hook", "bogus"}, nil, &out, &errb, time.Now()); code != 1 {
+		t.Fatalf("unknown hook %d", code)
 	}
 }

@@ -5,6 +5,12 @@
 //	                         prints the values as additionalContext
 //	pellicle values list     prints the values; --json for other tools
 //	pellicle values set      applies a JSON change from stdin under a lock
+//	pellicle status render   renders status.txt from status-input.json
+//	pellicle status lint     checks status-input.json field lengths
+//	pellicle hook NAME       a Claude Code hook: stop, prompt, bash-gate,
+//	                         tool-count or content-gate
+//	pellicle install         wires every hook into Claude Code settings
+//	pellicle doctor          checks the wiring; uninstall removes it
 //
 // The values file is $PELLICLE_VALUES, else $XDG_DATA_HOME/pellicle/values.json.
 // Injection is skipped while a file named "off" sits beside it, and for any
@@ -24,7 +30,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/justinstimatze/pellicle/internal/hook"
 	"github.com/justinstimatze/pellicle/internal/install"
+	"github.com/justinstimatze/pellicle/internal/lint"
+	"github.com/justinstimatze/pellicle/internal/render"
 	"github.com/justinstimatze/pellicle/internal/values"
 )
 
@@ -42,7 +51,15 @@ func buildVersion() string {
 	return version
 }
 
-const usage = "usage: pellicle values inject|list [--json]|set\n       pellicle install [--dry-run] [--dir CHECKOUT] [--settings FILE]\n       pellicle --version\n"
+const usage = `usage: pellicle values inject|list [--json]|set
+       pellicle status render [-out FILE] [-init] [FILE]
+       pellicle status lint [-path FILE]
+       pellicle hook stop|prompt|bash-gate|tool-count|content-gate
+       pellicle install [--dry-run] [--settings FILE]
+       pellicle doctor [--settings FILE]
+       pellicle uninstall [--dry-run] [--settings FILE]
+       pellicle --version
+`
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, time.Now())) }
 
@@ -104,8 +121,23 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, now time.Time
 			_, _ = fmt.Fprintln(stderr, "pellicle: nothing changed; no value named", strings.Join(r.Missed, ", "))
 			return 1
 		}
-	case len(args) >= 1 && args[0] == "install":
-		return installCmd(args[1:], stdout, stderr, now)
+	case len(args) >= 2 && args[0] == "status" && args[1] == "render":
+		return render.Main(args[2:], stdin, stdout, stderr)
+	case len(args) >= 2 && args[0] == "status" && args[1] == "lint":
+		return lint.Main(args[2:], stdout, stderr)
+	case len(args) == 2 && args[0] == "hook":
+		// A hook never fails and never waits on a terminal.
+		if f, ok := stdin.(*os.File); ok {
+			if fi, err := f.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+				stdin = strings.NewReader("")
+			}
+		}
+		if !hook.Run(args[1], stdin, stdout) {
+			_, _ = fmt.Fprintf(stderr, "pellicle: no hook named %q (stop, prompt, bash-gate, tool-count, content-gate)\n", args[1])
+			return 1 // not 2: a hook exiting 2 blocks the tool call
+		}
+	case len(args) >= 1 && (args[0] == "install" || args[0] == "uninstall" || args[0] == "doctor"):
+		return settingsCmd(args[0], args[1:], stdout, stderr, now)
 	default:
 		_, _ = fmt.Fprint(stderr, usage)
 		return 2
@@ -149,46 +181,52 @@ func inject(in io.Reader, out io.Writer, path, skip string, now time.Time) error
 	})
 }
 
-// installCmd merges pellicle's hooks into Claude Code's user settings. The
-// status hooks run from a checkout (they find render-status beside them);
-// the values hook runs this binary.
-func installCmd(args []string, stdout, stderr io.Writer, now time.Time) int {
-	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+// settingsCmd runs install, uninstall or doctor against Claude Code's user
+// settings. The hooks all run this binary by its absolute path, so nothing
+// depends on where a checkout lives.
+func settingsCmd(name string, args []string, stdout, stderr io.Writer, now time.Time) int {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dry := fs.Bool("dry-run", false, "print what would be added, change nothing")
-	dir := fs.String("dir", "", "pellicle checkout holding the status-*.sh hooks (default: current directory)")
+	var dry *bool
+	if name != "doctor" {
+		dry = fs.Bool("dry-run", false, "print what would change, change nothing")
+	}
 	home, _ := os.UserHomeDir()
-	settings := fs.String("settings", filepath.Join(home, ".claude", "settings.json"), "settings file to merge into")
-	if err := fs.Parse(args); err != nil {
+	settings := fs.String("settings", filepath.Join(home, ".claude", "settings.json"), "settings file")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		return 2
 	}
-	if *dir == "" {
-		*dir, _ = os.Getwd()
-	}
-	abs, err := filepath.Abs(*dir)
-	if err != nil {
+	fail := func(err error) int {
 		_, _ = fmt.Fprintln(stderr, "pellicle:", err)
 		return 1
-	}
-	if _, err := os.Stat(filepath.Join(abs, "status-fallback.sh")); err != nil {
-		_, _ = fmt.Fprintf(stderr, "pellicle: %s is not a pellicle checkout (no status-fallback.sh); run from one or pass --dir\n", abs)
-		return 1
-	}
-	if _, err := os.Stat(filepath.Join(abs, "render-status")); err != nil {
-		_, _ = fmt.Fprintf(stderr, "pellicle: warning: no render-status in %s yet; run `make build` there, or the status hooks do nothing\n", abs)
 	}
 	bin, err := os.Executable()
 	if err == nil {
 		bin, err = filepath.EvalSymlinks(bin)
 	}
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "pellicle:", err)
-		return 1
+		return fail(err)
 	}
-	if strings.Contains(bin, "go-build") || strings.HasPrefix(bin, os.TempDir()) {
-		_, _ = fmt.Fprintf(stderr, "pellicle: warning: %s is a temporary build; run `make install` and install from the installed binary, or the values hook will point at nothing\n", bin)
+	if name != "doctor" && (strings.Contains(bin, "go-build") || strings.HasPrefix(bin, os.TempDir())) {
+		_, _ = fmt.Fprintf(stderr, "pellicle: warning: %s is a temporary build; run `make install` and use the installed binary, or the hooks will point at nothing\n", bin)
 	}
-	want := install.Hooks(abs, bin)
+	want := install.Hooks(bin)
+	switch name {
+	case "doctor":
+		return doctor(*settings, want, stdout, stderr)
+	case "uninstall":
+		got, err := install.Remove(*settings, want, now, *dry)
+		if err != nil {
+			return fail(err)
+		}
+		verb := "removed"
+		if *dry {
+			verb = "would remove"
+		}
+		report(stdout, verb, got)
+		_, _ = fmt.Fprintf(stdout, "%s %d from %s; entries that differ from what install writes are kept\n", verb, len(got), *settings)
+		return 0
+	}
 	var got []install.Hook
 	if *dry {
 		got, err = install.Plan(*settings, want)
@@ -196,20 +234,63 @@ func installCmd(args []string, stdout, stderr io.Writer, now time.Time) int {
 		got, err = install.Apply(*settings, want, now)
 	}
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "pellicle:", err)
-		return 1
+		return fail(err)
 	}
 	verb := "added"
 	if *dry {
 		verb = "would add"
 	}
-	for _, h := range got {
+	report(stdout, verb, got)
+	_, _ = fmt.Fprintf(stdout, "%s %d, %d of %d were already in %s\n", verb, len(got), len(want)-len(got), len(want), *settings)
+	return 0
+}
+
+func report(stdout io.Writer, verb string, hooks []install.Hook) {
+	for _, h := range hooks {
 		m := ""
 		if h.Matcher != "" {
 			m = " [" + h.Matcher + "]"
 		}
 		_, _ = fmt.Fprintf(stdout, "%s %s%s: %s\n", verb, h.Event, m, h.Command)
 	}
-	_, _ = fmt.Fprintf(stdout, "%s %d, %d of %d were already in %s\n", verb, len(got), len(want)-len(got), len(want), *settings)
+}
+
+// doctor lists each hook as wired, wired through the old script, or missing,
+// and checks the values file parses. It returns 1 if anything is missing or
+// broken.
+func doctor(settings string, want []install.Hook, stdout, stderr io.Writer) int {
+	states, err := install.Check(settings, want)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "pellicle:", err)
+		return 1
+	}
+	bad := false
+	for _, s := range states {
+		label := s.Hook.Event
+		if s.Hook.Matcher != "" {
+			label += " [" + s.Hook.Matcher + "]"
+		}
+		switch {
+		case s.Wired:
+			_, _ = fmt.Fprintf(stdout, "ok       %-20s %s: wired\n", s.Hook.Name, label)
+		case s.Legacy && s.Exists:
+			_, _ = fmt.Fprintf(stdout, "ok       %-20s %s: wired through old script %s\n", s.Hook.Name, label, s.Path)
+		case s.Legacy:
+			bad = true
+			_, _ = fmt.Fprintf(stdout, "BROKEN   %-20s %s: old script %s does not exist\n", s.Hook.Name, label, s.Path)
+		default:
+			bad = true
+			_, _ = fmt.Fprintf(stdout, "MISSING  %-20s %s: run `pellicle install`\n", s.Hook.Name, label)
+		}
+	}
+	if items, err := values.Load(values.Path()); err != nil {
+		bad = true
+		_, _ = fmt.Fprintf(stdout, "BROKEN   values file %s: %v\n", values.Path(), err)
+	} else {
+		_, _ = fmt.Fprintf(stdout, "ok       values file %s: %d values\n", values.Path(), len(items))
+	}
+	if bad {
+		return 1
+	}
 	return 0
 }
