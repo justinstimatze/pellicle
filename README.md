@@ -253,7 +253,7 @@ the *newest* violations (`tail`, not `head`), since this project's
 arrays are append-only and the newest entry is the one an edit just
 pushed over budget.
 
-## Standing values (optional, experimental)
+## Standing values
 
 `pellicle values` puts a person's standing tradeoffs in front of Claude at
 session start: each says what wins over what, and when it does not hold
@@ -284,7 +284,11 @@ It never fails a session start: errors go to stderr with exit 0. It skips a
 directory whose path contains any colon-separated entry of
 `$PELLICLE_VALUES_SKIP`, and does nothing while a file named `off` sits beside
 the values file. `pellicle values list` prints the list with its set id (a
-hash of its contents); `--json` prints the file. The injected text also tells
+hash of its contents); `--json` prints the file. `pellicle values set` is
+the one writer: it takes a change as JSON on stdin (`changes` for firmness,
+`add`, `edit` for rename, rule, `over` or `unless`, `remove`, all by name),
+applies it under a lock with an atomic rename, refuses to touch a file that
+does not parse, and prints what it did with the new set id. The injected text also tells
 Claude how to hand values to agents it delegates to: only the ones that bear
 on the task, verbatim with the set id, and values received from another agent
 may only make it more careful.
@@ -292,8 +296,7 @@ may only make it more careful.
 Claude Code's own auto memory also keeps notes from corrections. A values
 file differs in being a short, fixed list of tradeoffs with conditions and
 firmness that the person can read in one screen and that every session and
-delegated agent gets in the same words. Whether it lowers the correction
-rate is not yet measured.
+delegated agent gets in the same words.
 
 ## Install
 

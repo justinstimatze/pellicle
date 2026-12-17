@@ -15,6 +15,8 @@ No tagged release yet. Everything below is on `main`.
   not hold, firmness 1-5) with a content-hash set id, and tells Claude to
   name the value a decision used as that decision's first ↑/↓ line and how
   to pass values to delegated agents. Never fails a session start.
+- `pellicle values set`: the one writer of the values file, by name, under
+  a lock with an atomic rename; never overwrites a file that does not parse.
 - A second momentum series alongside the provisional-ratio sparkline:
   `status-history.jsonl`'s `historyPoint` now carries an optional `calls`
   field (the tool-tally count at render time) next to the existing
