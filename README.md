@@ -121,6 +121,29 @@ Unlike Claude Code's auto memory, which accumulates notes from your
 corrections, this is a short fixed list you can read in one screen, and every
 session and delegated agent receives it in the same words.
 
+## Values pane
+
+A Claude Code plugin in `plugin/` shows your standing values beside the chat
+and lets Claude change them when you ask. It needs the `pellicle` binary on
+PATH or in `~/go/bin`.
+
+```
+/plugin marketplace add justinstimatze/pellicle
+/plugin install pellicle@pellicle
+```
+
+- `/values` opens a read-only pane: up and down move, detail shows a value's
+  rule and condition. It reads the list with `pellicle values list --json`
+  and never writes.
+- Claude gets a tool, `mcp__pellicle__set`, that sends your requested change
+  to `pellicle values set` and reports what was done and any names it could
+  not find. Ask in plain words ("hold simple over rigor less firmly").
+- Option `captureCorrections` (off by default; set it in the plugin's config
+  screen at install or in `/config`). When on, each message you type is sent,
+  with the previous reply and your values list, to a model to check whether
+  it corrects how your values were weighed. A match is saved as a JSON file in
+  `proposals/` beside the values file. Your values are never changed by it.
+
 ## Hooks
 
 `pellicle install` merges these into `~/.claude/settings.json`, each running

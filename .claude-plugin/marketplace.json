@@ -1,0 +1,8 @@
+{
+  "name": "pellicle",
+  "owner": { "name": "justinstimatze" },
+  "description": "pellicle: standing values for Claude Code.",
+  "plugins": [
+    { "name": "pellicle", "description": "Shows your standing values in a pane and lets Claude change them on request.", "source": "./plugin", "strict": true }
+  ]
+}

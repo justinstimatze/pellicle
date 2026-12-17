@@ -9,6 +9,10 @@ No tagged release yet.
 
 ### Added
 
+- Claude Code plugin in `plugin/` (marketplace `pellicle`): a read-only `/values`
+  pane, a `mcp__pellicle__set` tool that changes values through
+  `pellicle values set`, and an opt-in `captureCorrections` option that saves
+  proposals beside the values file.
 - `pellicle status render` renders `status-input.json` (context, contributions
   with pushing and constraining factors, consequences) into `status.txt`, with
   per-section caps, a 20-word field budget, a tool-call tally on the newest
