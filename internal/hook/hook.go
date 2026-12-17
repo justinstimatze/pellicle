@@ -20,6 +20,7 @@ import (
 	"github.com/justinstimatze/pellicle/internal/lint"
 	"github.com/justinstimatze/pellicle/internal/render"
 	"github.com/justinstimatze/pellicle/internal/statusdata"
+	"github.com/justinstimatze/pellicle/internal/values"
 )
 
 // Names lists the hook names in documentation order.
@@ -324,9 +325,20 @@ func contentGate(in io.Reader, out io.Writer, cwd string) error {
 	if json.NewDecoder(in).Decode(&call) != nil || call.ToolInput.FilePath != input {
 		return nil
 	}
+	var msgs []string
+	if cited, err := lint.Values(input, values.Path()); err == nil && len(cited) > 0 {
+		lines := make([]string, len(cited))
+		for i, c := range cited {
+			lines[i] = c.Line
+		}
+		msgs = append(msgs, "pellicle status lint: "+strings.Join(lines, "; "))
+	}
 	over, err := lint.Check(input)
 	if err != nil || len(over) == 0 {
-		return nil
+		if len(msgs) == 0 {
+			return nil
+		}
+		return emit(out, hookOutput("PostToolUse", "additionalContext", strings.Join(msgs, "\n")))
 	}
 	// Field labels only: the offending text is already in the file Claude
 	// just wrote. The newest five, not the oldest: arrays are append-only by
@@ -345,5 +357,5 @@ func contentGate(in io.Reader, out io.Writer, cwd string) error {
 		list += fmt.Sprintf(" (+%d older)", len(over)-5)
 	}
 	msg := fmt.Sprintf("pellicle status lint: %d field(s) over render's own length budget in status-input.json (%s) -- render will silently truncate these with … at maxLineWords=%d. Tighten them now if they're still load-bearing, or leave them if the truncation is fine.", len(over), list, statusdata.MaxFieldWords)
-	return emit(out, hookOutput("PostToolUse", "additionalContext", msg))
+	return emit(out, hookOutput("PostToolUse", "additionalContext", strings.Join(append(msgs, msg), "\n")))
 }

@@ -17,6 +17,7 @@ import (
 	"os"
 
 	"github.com/justinstimatze/pellicle/internal/statusdata"
+	"github.com/justinstimatze/pellicle/internal/values"
 )
 
 // Over is one over-budget field.
@@ -61,11 +62,21 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "pellicle status lint: %v\n", err)
 		return 1
 	}
-	for _, o := range over {
+	cited, err := Values(*path, values.Path())
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "pellicle status lint: %v\n", err)
+		return 1
+	}
+	for _, o := range append(over, cited...) {
 		_, _ = fmt.Fprintln(stdout, o.Line)
 	}
 	if len(over) > 0 {
 		_, _ = fmt.Fprintf(stderr, "pellicle status lint: %d field(s) over render's own length budget\n", len(over))
+	}
+	if len(cited) > 0 {
+		_, _ = fmt.Fprintf(stderr, "pellicle status lint: %d value citation(s) to fix\n", len(cited))
+	}
+	if len(over)+len(cited) > 0 {
 		return 1
 	}
 	_, _ = fmt.Fprintln(stdout, "pellicle status lint: clean")
