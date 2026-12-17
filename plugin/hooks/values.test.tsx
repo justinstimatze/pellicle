@@ -113,13 +113,22 @@ test('a list changed on disk after start is what the tool and the pane see', asy
 
 const captureBody = async ($: Args[0], on: Args[1], isOn: boolean) => {
   const writes: Record<string, string> = {}
+  const models: string[] = []
   let asked = 0
   on('command.register', () => ({ value: { command: 'values' } }))
   on('tool.register', () => ({ value: undefined as never }))
   const pel = fakePellicle(LIST)
-  on('process.run', pel.run as never)
-  on('fs.write', (_, e) => { writes[e.path] = e.text; return { value: undefined } })
-  on('model.complete', () => (asked++, { value: { isAnswered: true, text: JSON.stringify({ kind: 'edit', n: 1, weight: 0, over: '', unless: 'it is a draft', name: '', rule: '', line: 'Add a condition to Alpha first.' }), usage: { inputTokens: 1, outputTokens: 1 } } as never }))
+  // The proposal is written by a umask-077 shell, so the file is 0600 and its directory 0700.
+  on('process.run', ((h: unknown, e: Run & { argv: string[] }) => {
+    if (e.argv[0] === 'sh') {
+      expect(e.argv[2]).toContain('umask 077')
+      writes[e.argv[5]!] = e.init?.stdin ?? ''
+      return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    return pel.run(h, e)
+  }) as never)
+  on('fs.write', () => { throw new Error('proposals must not be written with fs.write') })
+  on('model.complete', (_, e) => (models.push((e as { model?: string }).model ?? ''), asked++, { value: { isAnswered: true, text: JSON.stringify({ kind: 'edit', n: 1, weight: 0, over: '', unless: 'it is a draft', name: '', rule: '', line: 'Add a condition to Alpha first.' }), usage: { inputTokens: 1, outputTokens: 1 } } as never }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
@@ -127,7 +136,7 @@ const captureBody = async ($: Args[0], on: Args[1], isOn: boolean) => {
   await $.turn.complete({ answer: 'I did beta first.', reason: 'answer', durationMs: 1, isAborted: false, turnId: 't1' })
   await $.prompt.submit({ text: 'no, always do alpha first' } as never)
   for (let i = 0; i < (isOn ? 200 : 10) && Object.keys(writes).length === 0; i++) await wait(5)
-  return { writes, asked, pel }
+  return { writes, asked, pel, models }
 }
 
 test('capture is off by default: nothing is sent to a model or written', async ($, on) => {
@@ -138,11 +147,37 @@ test('capture is off by default: nothing is sent to a model or written', async (
 })
 
 test('with capture on, a correction is saved only as a proposal beside the values file', { options: { captureCorrections: true } }, async ($, on) => {
-  const { writes, asked, pel } = await captureBody($, on, true)
+  const { writes, asked, pel, models } = await captureBody($, on, true)
   expect(asked).toBe(1)
   const paths = Object.keys(writes)
   expect(paths.length).toBe(1)
   expect(paths[0]!.startsWith('/data/pellicle/proposals/')).toBe(true)
   expect(writes[paths[0]!]).toContain('it is a draft')
   expect(pel.sets).toBe(0)
+  expect(models).toEqual(['claude-sonnet-5-5'])
+})
+
+test('the model for checking corrections is an option', { options: { captureCorrections: true, proposalModel: 'claude-haiku-5' } }, async ($, on) => {
+  const { models } = await captureBody($, on, true)
+  expect(models).toEqual(['claude-haiku-5'])
+})
+
+test('pellicle is found in GOBIN when it is not on PATH', async ($, on) => {
+  const calls: string[] = []
+  on('command.register', () => ({ value: { command: 'values' } }))
+  on('tool.register', () => ({ value: undefined as never }))
+  on('process.run', ((_: unknown, e: Run) => {
+    const ok = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    calls.push(e.argv[0]!)
+    if (e.argv[0] === 'pellicle') throw new Error('not found')
+    if (e.argv[0] === 'printenv') return e.argv[1] === 'GOBIN' ? ok('/opt/gobin\n') : ok('/home/x')
+    if (e.argv[0] === '/opt/gobin/pellicle') return ok(JSON.stringify({ version: 1, path: '/data/pellicle/values.json', items: LIST }))
+    throw new Error('not found')
+  }) as never)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: /Alpha first/ })).toBeTruthy()
+  expect(calls).toContain('/opt/gobin/pellicle')
+  expect(calls).not.toContain('/home/x/go/bin/pellicle')
 })

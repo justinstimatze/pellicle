@@ -8,8 +8,14 @@
     "captureCorrections": {
       "type": "boolean",
       "title": "Capture corrections as proposals",
-      "description": "Off by default. When on, each message you type is sent, with the previous reply, to a model to check whether it corrects how your values were weighed. A match is saved as a proposal file beside the values file; your values are never changed by it.",
+      "description": "Off by default. When on, each message you type is sent, with the previous reply, to a model to check whether it corrects how your values were weighed. A match is saved as a proposal file beside the values file, readable only by you. A proposal stores your typed message and the previous reply as plain text, and nothing reads these files yet. Your values are never changed by it.",
       "default": false
+    },
+    "proposalModel": {
+      "type": "string",
+      "title": "Model for checking corrections",
+      "description": "The model that checks your messages when capture is on.",
+      "default": "claude-sonnet-5-5"
     }
   }
 }

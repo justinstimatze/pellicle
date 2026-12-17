@@ -17,11 +17,24 @@ const isItem = (x: unknown): x is Item => {
   return typeof i?.name === 'string' && typeof i.rule === 'string' && Number.isInteger(i.weight)
 }
 
-/** Runs pellicle from PATH, else from $HOME/go/bin. Throws when neither can be run. */
+/** An environment variable's value, or empty when unset. */
+const env = async ($: EngineInterface, name: string) => {
+  try {
+    const r = await $.process.run(['printenv', name], { timeoutMs: 5000 })
+    return r.exitCode === 0 ? String(r.stdout).trim() : ''
+  } catch { return '' }
+}
+
+/** Runs pellicle from PATH, else from $GOBIN, else from $HOME/go/bin. Throws when none can be run. */
 const pellicle = async ($: EngineInterface, args: string[], stdin?: string) => {
   const init = { timeoutMs: 10000, ...(stdin === undefined ? {} : { stdin }) }
-  try { return await $.process.run(['pellicle', ...args], init) } catch {
-    const home = String((await $.process.run(['printenv', 'HOME'], { timeoutMs: 5000 })).stdout).trim()
+  try { return await $.process.run(['pellicle', ...args], init) } catch (first) {
+    const gobin = await env($, 'GOBIN')
+    if (gobin) {
+      try { return await $.process.run([`${gobin}/pellicle`, ...args], init) } catch { /* try the default next */ }
+    }
+    const home = await env($, 'HOME')
+    if (!home) throw first
     return $.process.run([`${home}/go/bin/pellicle`, ...args], init)
   }
 }
@@ -39,7 +52,7 @@ const load = async ($: EngineInterface) => {
     await update($, note, () => '')
   } catch (err) {
     await update($, values, () => [])
-    await update($, note, () => `could not run pellicle values list (is pellicle installed, on PATH or in ~/go/bin?): ${err instanceof Error ? err.message : String(err)}`)
+    await update($, note, () => `could not run pellicle values list (is pellicle installed, on PATH, in $GOBIN or in ~/go/bin?): ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
@@ -59,12 +72,12 @@ const PROPOSE = {
 }
 
 /** Checks the typed message against the previous reply and, on a match, saves one proposal file. Never changes the values. */
-const propose = async ($: EngineInterface, said: string) => {
+const propose = async ($: EngineInterface, said: string, model: string) => {
   const items = await read($, values)
   const prior = await read($, lastAnswer)
   if (!items || items.length === 0 || prior === '' || said.trim().length < 4) return
   const r = await $.model.complete({
-    model: 'claude-sonnet-5-5',
+    model,
     prompt: [
       { text: listing(items), cache: true },
       { text: `The assistant's previous reply:\n<reply>\n${prior.slice(-4000)}\n</reply>\n\nThe person's next message:\n<next>\n${said.slice(0, 3000)}\n</next>\n\nDoes this message object to, or redirect, how the assistant weighed things (wrong emphasis, scope, standard, effort or tradeoff)? Approvals, answers, choices between offered options, questions, bug reports, factual corrections and new requests do not count: kind none.\n\nIf it does, propose the smallest change to the list that would have prevented it, in the person's own words. Either edit one (kind edit, its number n; weight its new firmness 1 to 5 or 0 to leave it; over, what it should win over, or empty to leave it; unless, a condition under which it does not hold, or empty to leave it), or add one (kind add; name 2 to 5 words, rule one sentence, over, unless, weight 1 to 5). line: the change as one short sentence to the person, starting with a verb. Unused fields: empty string or 0.` },
@@ -83,10 +96,13 @@ const propose = async ($: EngineInterface, said: string) => {
   const path = await read($, where)
   if (path === '') return
   const dir = path.replace(/[^/]+$/, 'proposals')
-  await $.process.run(['mkdir', '-p', dir], { timeoutMs: 5000 })
   const at = new Date().toISOString()
-  await $.fs.write(`${dir}/${at.replace(/[:.]/g, '-')}-${Math.random().toString(36).slice(2, 8)}.json`,
-    `${JSON.stringify({ at, said: said.slice(0, 3000), reply: prior.slice(-1500), proposal: got, target: target?.name ?? null }, null, 1)}\n`)
+  const file = `${dir}/${at.replace(/[:.]/g, '-')}-${Math.random().toString(36).slice(2, 8)}.json`
+  // umask 077 makes the directory 0700 and the file 0600: it holds typed messages.
+  await $.process.run(['sh', '-c', 'umask 077 && mkdir -p "$1" && cat > "$2"', 'pellicle', dir, file], {
+    timeoutMs: 5000,
+    stdin: `${JSON.stringify({ at, said: said.slice(0, 3000), reply: prior.slice(-1500), proposal: got, target: target?.name ?? null }, null, 1)}\n`,
+  })
 }
 
 const TOOL = {
@@ -128,6 +144,7 @@ const TOOL = {
 
 export const register: Register = (on, options) => {
   const isCapturing = options.captureCorrections === true
+  const model = typeof options.proposalModel === 'string' && options.proposalModel.trim() !== '' ? options.proposalModel.trim() : 'claude-sonnet-5-5'
   let isPerson = false
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'values', description: 'Show your standing values beside the chat' })
@@ -170,7 +187,7 @@ export const register: Register = (on, options) => {
       return done
     })
     on('prompt.submit', async ($, e, next) => {
-      if (isPerson && !e.command && !e.isMeta) void propose($, e.text).catch(err => update($, note, () => `could not read your message: ${err instanceof Error ? err.message : String(err)}`))
+      if (isPerson && !e.command && !e.isMeta) void propose($, e.text, model).catch(err => update($, note, () => `could not read your message: ${err instanceof Error ? err.message : String(err)}`))
       return next(e)
     })
   }
