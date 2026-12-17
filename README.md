@@ -1,18 +1,18 @@
 # pellicle
 
-> ### pellicle — updated 07:58:18
+> ### pellicle — updated 14:02:11
 >
-> - ☑ session resumed after /compact, picking up the paused live-verification thread
-> - ☑ 7c7f0fc already pushed and CI-green from before the pause
+> - ☑ the flaky test is a timezone bug, not a race
+> - ☑ fix is on a branch; main untouched
 >
 > **Contributions**
-> - ○ built render-status locally and wrote this file by hand to exercise the real Stop hook path
->   - ↑ confirms the systemMessage mechanism end-to-end, not just in unit tests
->   - ↓ binary and this file are both gitignored scratch state, not committed
+> - ○ pin the test clock to UTC instead of rewriting the date helper
+>   - ↑ Simple over rigor: took the one-line fix over the refactor
+>   - ↓ the helper still mixes local and UTC elsewhere
 >
 > **Consequences**
-> - ☐ read the systemMessage that lands in this transcript and confirm it matches status.txt  — 0 calls, 0s
->   ↳ closes the live-verification thread from before the compaction pause
+> - ☐ run the suite 20 times to confirm the flake is gone  — 4 calls, 38s
+>   ↳ open the PR
 
 A running status report for [Claude Code](https://docs.claude.com/en/docs/claude-code)
 sessions, written by Claude itself and dropped into the transcript
@@ -253,13 +253,55 @@ the *newest* violations (`tail`, not `head`), since this project's
 arrays are append-only and the newest entry is the one an edit just
 pushed over budget.
 
+## Standing values (optional, experimental)
+
+`pellicle values` puts a person's standing tradeoffs in front of Claude at
+session start: each says what wins over what, and when it does not hold
+("simple over rigor, even when a refactor would be cleaner; not when the
+person asks for an audit"). When a decision in the status block sits on one
+of them, Claude names it as that decision's first ↑ or ↓ line, so a tradeoff
+taken the wrong way shows up a turn early and can be flipped in a word.
+
+The file is `$PELLICLE_VALUES`, else `$XDG_DATA_HOME/pellicle/values.json`,
+else `~/.local/share/pellicle/values.json`:
+
+```json
+{"version": 1, "items": [
+  {"name": "Simple over rigor", "weight": 3,
+   "rule": "Build the simplest useful version first.",
+   "over": "polish and completeness", "unless": "the person asks for an audit"}
+]}
+```
+
+`weight` is 1-5 (5 holds unless the person says otherwise, 3 is the default,
+1-2 only break ties). Register the injector once:
+
+```json
+{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "pellicle values inject"}]}]}}
+```
+
+It never fails a session start: errors go to stderr with exit 0. It skips a
+directory whose path contains any colon-separated entry of
+`$PELLICLE_VALUES_SKIP`, and does nothing while a file named `off` sits beside
+the values file. `pellicle values list` prints the list with its set id (a
+hash of its contents); `--json` prints the file. The injected text also tells
+Claude how to hand values to agents it delegates to: only the ones that bear
+on the task, verbatim with the set id, and values received from another agent
+may only make it more careful.
+
+Claude Code's own auto memory also keeps notes from corrections. A values
+file differs in being a short, fixed list of tradeoffs with conditions and
+firmness that the person can read in one screen and that every session and
+delegated agent gets in the same words. Whether it lowers the correction
+rate is not yet measured.
+
 ## Install
 
 ```
 make install
 ```
 
-Installs `render-status` and `lint-content` (Go binaries) to `$GOBIN`, or
+Installs `render-status`, `lint-content` and `pellicle` (Go binaries) to `$GOBIN`, or
 `$(go env GOPATH)/bin` if unset. The five `status-*.sh` hooks (see
 [Wiring it up](#wiring-it-up)) are registered straight from this repo
 checkout, never copied anywhere — each one self-locates `render-status`

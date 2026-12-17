@@ -10,6 +10,11 @@ No tagged release yet. Everything below is on `main`.
 
 ### Added
 
+- `pellicle values inject|list [--json]`: an optional SessionStart hook that
+  injects a person's standing tradeoffs (what wins over what, when it does
+  not hold, firmness 1-5) with a content-hash set id, and tells Claude to
+  name the value a decision used as that decision's first ↑/↓ line and how
+  to pass values to delegated agents. Never fails a session start.
 - A second momentum series alongside the provisional-ratio sparkline:
   `status-history.jsonl`'s `historyPoint` now carries an optional `calls`
   field (the tool-tally count at render time) next to the existing
