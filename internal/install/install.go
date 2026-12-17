@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -31,16 +32,22 @@ type Hook struct {
 // Hooks lists pellicle's hooks for the pellicle binary at bin.
 func Hooks(bin string) []Hook {
 	h := func(event, matcher, name, legacy string) Hook {
-		return Hook{event, matcher, name, "hook " + name, legacy, shellQuote(bin) + " hook " + name}
+		return Hook{event, matcher, name, newForm("hook " + name), legacy, shellQuote(bin) + " hook " + name}
 	}
 	return []Hook{
-		{"SessionStart", "", "values inject", "values inject", "", shellQuote(bin) + " values inject"},
+		{"SessionStart", "", "values inject", newForm("values inject"), "", shellQuote(bin) + " values inject"},
 		h("Stop", "", "stop", "status-fallback.sh"),
 		h("UserPromptSubmit", "", "prompt", "status-reminder.sh"),
 		h("PreToolUse", "Bash", "bash-gate", "status-risk-gate.sh"),
 		h("PostToolUse", "", "tool-count", "status-tool-count.sh"),
 		h("PostToolUse", "Edit|Write", "content-gate", "status-content-gate.sh"),
 	}
+}
+
+// newForm matches pellicle's own binary running sub, so another tool's
+// "hook stop" in the same event never counts as pellicle's.
+func newForm(sub string) string {
+	return `pellicle[^\s'"/]*'?\s+` + regexp.QuoteMeta(sub) + `(['"\s;]|$)`
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -62,7 +69,7 @@ func Plan(path string, want []Hook) ([]Hook, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !has(groups, h.Marker) && (h.Legacy == "" || !has(groups, h.Legacy)) {
+		if !hasRe(groups, h.Marker) && (h.Legacy == "" || !has(groups, h.Legacy)) {
 			missing = append(missing, h)
 		}
 	}
@@ -277,7 +284,7 @@ func Check(path string, want []Hook) ([]State, error) {
 		}
 		st := State{Hook: h}
 		switch {
-		case has(groups, h.Marker):
+		case hasRe(groups, h.Marker):
 			st.Wired = true
 		case h.Legacy != "" && has(groups, h.Legacy):
 			st.Legacy = true
@@ -331,7 +338,16 @@ func encode(v any) json.RawMessage {
 	return bytes.TrimRight(b.Bytes(), "\n")
 }
 
+func hasRe(groups []json.RawMessage, pattern string) bool {
+	re := regexp.MustCompile(pattern)
+	return anyCommand(groups, re.MatchString)
+}
+
 func has(groups []json.RawMessage, marker string) bool {
+	return anyCommand(groups, func(c string) bool { return strings.Contains(c, marker) })
+}
+
+func anyCommand(groups []json.RawMessage, match func(string) bool) bool {
 	for _, g := range groups {
 		var v struct {
 			Hooks []struct {
@@ -342,7 +358,7 @@ func has(groups []json.RawMessage, marker string) bool {
 			continue
 		}
 		for _, h := range v.Hooks {
-			if strings.Contains(h.Command, marker) {
+			if match(h.Command) {
 				return true
 			}
 		}

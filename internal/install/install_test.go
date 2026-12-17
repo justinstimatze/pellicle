@@ -53,7 +53,7 @@ func TestApplyAddsOnlyMissingAndKeepsTheRest(t *testing.T) {
 func TestMissingFileAndBrokenFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sub", "settings.json")
-	added, err := Apply(path, Hooks("/b"), time.Now())
+	added, err := Apply(path, Hooks("/b/pellicle"), time.Now())
 	if err != nil || len(added) != 6 {
 		t.Fatalf("added %d err %v", len(added), err)
 	}
@@ -61,7 +61,7 @@ func TestMissingFileAndBrokenFile(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("{nope"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Apply(bad, Hooks("/b"), time.Now()); err == nil {
+	if _, err := Apply(bad, Hooks("/b/pellicle"), time.Now()); err == nil {
 		t.Fatal("changed a file that does not parse")
 	}
 	if b, _ := os.ReadFile(bad); string(b) != "{nope" {
@@ -82,7 +82,7 @@ func TestApplyWritesThroughSymlinkKeepsModeAndAcceptsNullHooks(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	if added, err := Apply(link, Hooks("/b"), time.Now()); err != nil || len(added) != 6 {
+	if added, err := Apply(link, Hooks("/b/pellicle"), time.Now()); err != nil || len(added) != 6 {
 		t.Fatalf("added %d err %v", len(added), err)
 	}
 	if fi, _ := os.Lstat(link); fi.Mode()&os.ModeSymlink == 0 {
@@ -92,7 +92,7 @@ func TestApplyWritesThroughSymlinkKeepsModeAndAcceptsNullHooks(t *testing.T) {
 	if err != nil || fi.Mode().Perm() != 0o644 {
 		t.Fatalf("mode %v err %v", fi.Mode().Perm(), err)
 	}
-	if got, err := Plan(link, Hooks("/b")); err != nil || len(got) != 0 {
+	if got, err := Plan(link, Hooks("/b/pellicle")); err != nil || len(got) != 0 {
 		t.Fatalf("target not updated: %d missing, err %v", len(got), err)
 	}
 }
@@ -103,7 +103,7 @@ func TestHandWrappedNewFormIsLeftAlone(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	added, err := Apply(path, Hooks("/b"), time.Now())
+	added, err := Apply(path, Hooks("/b/pellicle"), time.Now())
 	if err != nil || len(added) != 5 {
 		t.Fatalf("added %d err %v", len(added), err)
 	}
@@ -205,7 +205,7 @@ func TestRemoveOnlyExactCommands(t *testing.T) {
 func TestRemoveKeepsSiblingHooksInAGroupAndFollowsSymlinks(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "real.json")
-	cmd := Hooks("/b")[1].Command
+	cmd := Hooks("/b/pellicle")[1].Command
 	if err := os.WriteFile(real, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"other"},{"type":"command","command":`+quoteJSON(cmd)+`}],"timeout":5}]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestRemoveKeepsSiblingHooksInAGroupAndFollowsSymlinks(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := Remove(link, Hooks("/b"), time.Now(), false); err != nil || len(got) != 1 {
+	if got, err := Remove(link, Hooks("/b/pellicle"), time.Now(), false); err != nil || len(got) != 1 {
 		t.Fatalf("removed %d err %v", len(got), err)
 	}
 	if fi, _ := os.Lstat(link); fi.Mode()&os.ModeSymlink == 0 {
@@ -227,9 +227,28 @@ func TestRemoveKeepsSiblingHooksInAGroupAndFollowsSymlinks(t *testing.T) {
 
 func TestRemoveRefusesBrokenFile(t *testing.T) {
 	path := writeSettings(t, `{nope`)
-	if _, err := Remove(path, Hooks("/b"), time.Now(), false); err == nil {
+	if _, err := Remove(path, Hooks("/b/pellicle"), time.Now(), false); err == nil {
 		t.Fatal("changed a file that does not parse")
 	}
 }
 
 func quoteJSON(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+func TestAnotherToolsHookStopIsNotPellicles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"othertool hook stop"}]}],
+	  "UserPromptSubmit":[{"hooks":[{"type":"command","command":"wrap -- '/x/go/bin/pellicle hook prompt'"}]}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := Plan(path, Hooks("/b/pellicle"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, h := range missing {
+		names[h.Name] = true
+	}
+	if !names["stop"] || names["prompt"] {
+		t.Fatalf("missing %v: want stop missing (other tool's) and prompt present (wrapped pellicle)", names)
+	}
+}
