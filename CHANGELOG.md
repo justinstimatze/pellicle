@@ -5,6 +5,8 @@ Versions come from `git describe --tags` (see `Makefile`).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-16
+
 ### Fixed
 
 - When `status-input.json` could not be rendered (an empty `constraining`, a
