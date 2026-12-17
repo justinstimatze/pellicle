@@ -5,22 +5,18 @@ import (
 	"strings"
 )
 
-// Field is one free-text string pulled out of a StatusData, labelled with
-// where it came from and word-budgeted the way status render would
-// budget it (MaxFieldWords). Shared by pellicle status lint (which reports over-budget
-// fields at write time) and status render (which counts them for its own
-// diagnostic strip) so the two can't drift apart on what counts as over.
+// Field is one free-text string from a StatusData, labelled with its
+// location and word budget. `pellicle status lint` reports over-budget
+// fields and `pellicle status render` counts them for its header.
 type Field struct {
 	Label  string
 	Text   string
 	Budget int
 }
 
-// ExtractFields walks d in the same order render() reads it, pulling out
-// only the strings render() actually renders -- a Contribution's second or
-// third pushing/constraining item never reaches the report (see
-// Contribution's own comment), so a field for it would flag content that's
-// already dropped whole, not truncated.
+// ExtractFields walks d in render's order and returns only the strings render
+// shows. A second or later pushing or constraining item is never shown, so it
+// gets no field.
 func ExtractFields(d StatusData) []Field {
 	var out []Field
 	for i, s := range d.Context {
@@ -42,9 +38,8 @@ func ExtractFields(d StatusData) []Field {
 	return out
 }
 
-// OverBudget reports a field's word count and whether it exceeds its
-// budget -- strings.Fields, not cope's old regex tokenizer, so this counts
-// exactly the way status render's own truncateWords does.
+// OverBudget reports a field's word count and whether it exceeds its budget,
+// counting words the way render's truncateWords does (strings.Fields).
 func OverBudget(f Field) (words int, over bool) {
 	n := len(strings.Fields(f.Text))
 	return n, n > f.Budget

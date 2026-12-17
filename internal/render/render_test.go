@@ -132,12 +132,7 @@ func TestRenderShowsPushingAndConstraining(t *testing.T) {
 }
 
 func TestRenderKeepsOnlyFirstFactorPerDirection(t *testing.T) {
-	// maxFactorsPerList == 1: real pushing/constraining items run long
-	// enough (17-word median, measured against this project's own
-	// status-input.json) that joining a second or third onto one line and
-	// truncating the joined blob was silently destroying content, not
-	// shortening it -- see joinTruncated's own comment. A second factor is
-	// now dropped whole, not half-rendered.
+	// A second factor is dropped whole, not half-rendered (see joinTruncated).
 	cs := []statusdata.Contribution{
 		{Decision: "d1", Pushing: []string{"factor A", "factor B"}, Constraining: []string{"limit X", "limit Y"}, Durability: "durable"},
 	}
@@ -510,15 +505,9 @@ func TestRenderAppendsToolTallyToLastConsequenceOnly(t *testing.T) {
 }
 
 func TestRenderReservesRoomForToolTallyWhenTruncatingNext(t *testing.T) {
-	// Regression, 2026-08-22: a word-count reservation doesn't help when
-	// the overflow is character density, not word count -- the real case
-	// that motivated this fix was a 16-word Next field full of long
-	// identifiers ("drivers/constraints", "headlineLines", "CHANGELOG")
-	// that sat entirely under a word cap while still running long enough
-	// in characters that appending the tally pushed the line to 162
-	// visible chars against every other line's own 140-char cap. This
-	// reproduces that shape directly: real words, real length, no tally
-	// accounting needed until one is actually appended.
+	// A field can sit under the word cap and still run long in characters
+	// (long identifiers), so appending the tally must not push the line past
+	// the character cap.
 	next := "commit wiring drivers/constraints into -headline (headlineLines reorder, tests, README, CHANGELOG), then make install and git push"
 
 	withoutTally, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: next, LeadsTo: "l"}}}, "")
@@ -695,14 +684,8 @@ func TestJoinTruncatedLeavesShortItemsUntouched(t *testing.T) {
 }
 
 func TestJoinTruncatedCutsEachItemIndividuallyNotTheJoinedBlob(t *testing.T) {
-	// The bug this replaces: joining first, then truncating the whole
-	// joined string to one shared word budget, let a long first item
-	// consume the entire budget and silently destroy every item after it
-	// -- found live, 2026-08-22, against this project's own real
-	// status-input.json, where a genuinely load-bearing second
-	// constraining factor got cut to three words and vanished. Per-item
-	// truncation means a later, shorter item survives intact regardless
-	// of how long an earlier sibling runs.
+	// Truncating each item on its own means a short later item survives
+	// intact however long an earlier one runs.
 	long := strings.Repeat("word ", 30) + "end"
 	items := []string{long, "short survivor"}
 	got := joinTruncated(items, 2, 10)

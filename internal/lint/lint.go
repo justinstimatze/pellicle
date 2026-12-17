@@ -1,12 +1,8 @@
-// Package lint checks status-input.json's free-text fields for length
-// before render silently truncates one. It backs `pellicle status lint` and
-// the content-gate hook.
-//
-// A too-long field is truncated with a trailing "…" at render time, which
-// does not tell the author (Claude, writing status-input.json) that a field
-// ran over budget until someone notices the ellipsis. This checks the same
-// budget at write time, word-counting with the same strings.Fields logic
-// render's own truncateWords uses (see internal/statusdata).
+// Package lint checks status-input.json's free-text fields against render's
+// word budget, so the author hears about a too-long field when writing it
+// instead of finding a trailing "…" in the report. It backs
+// `pellicle status lint` and the content-gate hook, and counts words with
+// the same strings.Fields logic as render (see internal/statusdata).
 package lint
 
 import (

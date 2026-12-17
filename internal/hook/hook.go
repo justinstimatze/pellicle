@@ -226,8 +226,8 @@ func bashGate(in io.Reader, out io.Writer, cwd string) error {
 	}})
 }
 
-// text renders a decoded JSON value the way `jq -r '.x // ""'` did: strings
-// as they are, null and false as empty, anything else as its JSON text.
+// text renders a decoded JSON value as a string: strings as they are, null
+// and false as empty, anything else as its JSON text.
 func text(v any) string {
 	switch t := v.(type) {
 	case nil:

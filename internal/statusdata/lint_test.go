@@ -53,11 +53,9 @@ func TestExtractFieldsOnlyKeepsTheFirstPushingAndConstrainingItem(t *testing.T) 
 }
 
 func TestOverBudgetCountsPlainWhitespaceWordsNotHyphenSplitOnes(t *testing.T) {
-	// The whole point of doing this natively: "cope-gate" and
-	// "status-risk-gate.sh" must count as ONE word each, matching
-	// render()'s own strings.Fields-based truncateWords, not cope's old
-	// [A-Za-z']+ regex tokenizer (which split every hyphen and period).
-	f := Field{Label: "x", Text: "a real second binary dependency (cope-gate) on PATH", Budget: 20}
+	// Hyphenated and dotted names count as one word each, matching render's
+	// strings.Fields-based truncateWords.
+	f := Field{Label: "x", Text: "a real second binary dependency (status-gate) on PATH", Budget: 20}
 	words, over := OverBudget(f)
 	if words != 8 {
 		t.Errorf("got %d words, want 8 (plain whitespace split)", words)
