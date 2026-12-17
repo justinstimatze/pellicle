@@ -67,3 +67,31 @@ func TestMissingFileAndBrokenFile(t *testing.T) {
 		t.Fatal("broken file was modified")
 	}
 }
+
+func TestApplyWritesThroughSymlinkKeepsModeAndAcceptsNullHooks(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "dotfiles", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(real), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real, []byte(`{"hooks": null}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "settings.json")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := Apply(link, Hooks("/r", "/b"), time.Now()); err != nil || len(added) != 6 {
+		t.Fatalf("added %d err %v", len(added), err)
+	}
+	if fi, _ := os.Lstat(link); fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("symlink replaced by a regular file")
+	}
+	fi, err := os.Stat(real)
+	if err != nil || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("mode %v err %v", fi.Mode().Perm(), err)
+	}
+	if got, err := Plan(link, Hooks("/r", "/b")); err != nil || len(got) != 0 {
+		t.Fatalf("target not updated: %d missing, err %v", len(got), err)
+	}
+}

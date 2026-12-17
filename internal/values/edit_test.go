@@ -84,3 +84,18 @@ func TestUpdateParallelWritersLoseNothing(t *testing.T) {
 		t.Fatalf("got %d items, err %v", len(got), err)
 	}
 }
+
+func TestUpdateKeepsEntriesItCannotUse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "values.json")
+	if err := os.WriteFile(path, []byte(`[{"name":"a","weight":9},{"name":"B","weight":3,"rule":"b"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Update(path, Change{Edit: []Edit{{Name: "B", Rename: "B2"}}})
+	if err != nil || len(r.Items) != 1 || r.Items[0].Name != "B2" {
+		t.Fatalf("result %+v err %v", r, err)
+	}
+	all, _ := loadAll(path)
+	if len(all) != 2 || all[0].Name != "a" || all[0].Weight != 9 {
+		t.Fatalf("on disk %+v", all)
+	}
+}

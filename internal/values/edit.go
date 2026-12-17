@@ -126,11 +126,14 @@ func Update(path string, c Change) (Result, error) {
 		return Result{}, err
 	}
 	defer unlock()
-	items, err := Load(path)
+	// Every entry as written: one this version cannot use is kept, never dropped.
+	items, err := loadAll(path)
 	if err != nil {
 		return Result{}, fmt.Errorf("not changed: %w", err)
 	}
 	next, r := Apply(items, c)
+	r.Items = valid(next)
+	r.SetID = SetID(r.Items)
 	if len(r.Done) == 0 {
 		return r, nil
 	}

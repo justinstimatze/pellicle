@@ -172,6 +172,9 @@ func installCmd(args []string, stdout, stderr io.Writer, now time.Time) int {
 		_, _ = fmt.Fprintln(stderr, "pellicle:", err)
 		return 1
 	}
+	if strings.Contains(bin, "go-build") || strings.HasPrefix(bin, os.TempDir()) {
+		_, _ = fmt.Fprintf(stderr, "pellicle: warning: %s is a temporary build; run `make install` and install from the installed binary, or the values hook will point at nothing\n", bin)
+	}
 	want := install.Hooks(abs, bin)
 	var got []install.Hook
 	if *dry {

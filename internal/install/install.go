@@ -68,14 +68,27 @@ func Plan(path string, want []Hook) ([]Hook, error) {
 // Apply adds the missing hooks to settings at path, keeping a timestamped
 // backup of the old file, and writes atomically. It returns what it added.
 func Apply(path string, want []Hook, now time.Time) ([]Hook, error) {
+	// Write through a symlink to its target, so dotfile managers keep working.
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
 	missing, err := Plan(path, want)
 	if err != nil || len(missing) == 0 {
 		return nil, err
 	}
-	root, _ := read(path)
-	hooks, _ := child(root, "hooks")
+	root, err := read(path)
+	if err != nil {
+		return nil, err
+	}
+	hooks, err := child(root, "hooks")
+	if err != nil {
+		return nil, err
+	}
 	for _, h := range missing {
-		groups, _ := events(hooks, h.Event)
+		groups, err := events(hooks, h.Event)
+		if err != nil {
+			return nil, err
+		}
 		type cmd struct {
 			Type    string `json:"type"`
 			Command string `json:"command"`
@@ -94,6 +107,10 @@ func Apply(path string, want []Hook, now time.Time) ([]Hook, error) {
 		return nil, err
 	}
 	out.WriteByte('\n')
+	mode := os.FileMode(0o644)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
 	if old, err := os.ReadFile(path); err == nil {
 		if err := os.WriteFile(fmt.Sprintf("%s.bak-pellicle-%s", path, now.Format("20060102-150405")), old, 0o600); err != nil {
 			return nil, err
@@ -109,6 +126,9 @@ func Apply(path string, want []Hook, now time.Time) ([]Hook, error) {
 	_, werr := tmp.Write(out.Bytes())
 	if cerr := tmp.Close(); werr == nil {
 		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(tmp.Name(), mode)
 	}
 	if werr == nil {
 		werr = os.Rename(tmp.Name(), path)
@@ -166,7 +186,7 @@ func read(path string) (*object, error) {
 
 func child(o *object, key string) (*object, error) {
 	c := &object{}
-	if raw, ok := o.get(key); ok {
+	if raw, ok := o.get(key); ok && string(bytes.TrimSpace(raw)) != "null" {
 		if err := json.Unmarshal(raw, c); err != nil {
 			return nil, fmt.Errorf("settings %q is not an object: %w", key, err)
 		}
@@ -176,7 +196,7 @@ func child(o *object, key string) (*object, error) {
 
 func events(hooks *object, event string) ([]json.RawMessage, error) {
 	var groups []json.RawMessage
-	if raw, ok := hooks.get(event); ok {
+	if raw, ok := hooks.get(event); ok && string(bytes.TrimSpace(raw)) != "null" {
 		if err := json.Unmarshal(raw, &groups); err != nil {
 			return nil, fmt.Errorf("settings hooks.%s is not a list: %w", event, err)
 		}

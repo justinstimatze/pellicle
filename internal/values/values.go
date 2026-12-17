@@ -44,8 +44,29 @@ func Path() string {
 	return filepath.Join(base, "pellicle", "values.json")
 }
 
-// Load reads the values file. A missing file is no values and no error.
+// Load reads the values file, skipping entries that are not valid values
+// (empty name or rule, weight outside 1-5). A missing file is no values
+// and no error.
 func Load(path string) ([]Item, error) {
+	items, err := loadAll(path)
+	if err != nil {
+		return nil, err
+	}
+	return valid(items), nil
+}
+
+func valid(items []Item) []Item {
+	var out []Item
+	for _, it := range items {
+		if it.Name != "" && it.Rule != "" && it.Weight >= 1 && it.Weight <= 5 {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// loadAll reads every entry as written, valid or not.
+func loadAll(path string) ([]Item, error) {
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -64,13 +85,7 @@ func Load(path string) ([]Item, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	valid := items[:0]
-	for _, it := range items {
-		if it.Name != "" && it.Rule != "" && it.Weight >= 1 && it.Weight <= 5 {
-			valid = append(valid, it)
-		}
-	}
-	return valid, nil
+	return items, nil
 }
 
 // Preamble introduces the list to the model. Each sentence is a rule an

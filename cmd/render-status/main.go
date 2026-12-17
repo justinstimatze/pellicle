@@ -408,7 +408,7 @@ func syncToolCount(cur toolCount, goal string, now int64) (toolCount, bool) {
 // is the one place besides the hook script that ever writes this file),
 // and returns the toolCount this render should display either way. A
 // write failure is reported to the caller but never fails the render it's
-// attached to -- same best-effort contract as appendHistory.
+// attached to.
 func loadToolTally(path, goal string, now int64) (toolCount, error) {
 	cur := readToolCount(path)
 	tc, changed := syncToolCount(cur, goal, now)
