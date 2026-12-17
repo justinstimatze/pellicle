@@ -19,10 +19,11 @@ func TestValuesCitations(t *testing.T) {
 	  {"decision":"e","pushing":["fast","Pilot small first: took 10 calls over 500"],"constraining":["Scope simplicity: took less over more"],"durability":"provisional"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := Values(in, vals)
+	d, err := Load(in)
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, got := Validate(d, vals)
 	if len(got) != 2 {
 		t.Fatalf("got %d problems: %+v", len(got), got)
 	}
@@ -32,7 +33,10 @@ func TestValuesCitations(t *testing.T) {
 	if got[1].Label != "contributions[1].constraining[0]" || !strings.Contains(got[1].Line, `closest: "Keep scope simple"`) {
 		t.Errorf("second: %+v", got[1])
 	}
-	if none, err := Values(in, filepath.Join(dir, "missing.json")); err != nil || none != nil {
-		t.Fatalf("no values file: %v %v", none, err)
+	if _, none := Validate(d, filepath.Join(dir, "missing.json")); len(none) != 0 {
+		t.Fatalf("no values file: %v", none)
+	}
+	if _, none := Validate(d, ""); len(none) != 0 {
+		t.Fatalf("citations checked with no values path: %v", none)
 	}
 }

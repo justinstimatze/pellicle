@@ -2,10 +2,12 @@ package hook
 
 import (
 	"encoding/json"
+	"github.com/justinstimatze/pellicle/internal/values"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -144,7 +146,7 @@ func TestToolCount(t *testing.T) {
 		}
 		ents, _ := os.ReadDir(dir)
 		for _, e := range ents {
-			if strings.HasPrefix(e.Name(), countFileName+".") {
+			if strings.HasPrefix(e.Name(), countFileName+".") && e.Name() != countFileName+".lock" {
 				t.Errorf("%s: temp file left: %s", c.name, e.Name())
 			}
 		}
@@ -205,7 +207,7 @@ func TestPrompt(t *testing.T) {
 			t.Fatalf("%s: %q: %v", c.name, got, err)
 		}
 		h := m["hookSpecificOutput"]
-		if h["hookEventName"] != "UserPromptSubmit" || !strings.Contains(h["additionalContext"], "refreshed in "+c.mins+" min") || !strings.Contains(h["additionalContext"], "pellicle status render -out status.txt status-input.json") {
+		if h["hookEventName"] != "UserPromptSubmit" || !strings.Contains(h["additionalContext"], "refreshed in "+c.mins+" min") || !strings.Contains(h["additionalContext"], "update status-input.json") || !strings.Contains(h["additionalContext"], `"<value name>: took X over Y"`) {
 			t.Errorf("%s: %v", c.name, h)
 		}
 	}
@@ -230,7 +232,8 @@ func TestContentGate(t *testing.T) {
 		{"other file", over1, "/elsewhere/status-input.json", nil},
 		{"one over", over1, "", []string{"1 field(s) over", "(context[0])", "maxLineWords=20", "PostToolUse"}},
 		{"newest five, older tail", over7, "", []string{"7 field(s) over", "(context[2], context[3], context[4], context[5], context[6] (+2 older))"}},
-		{"unparseable", `{nope`, "", nil},
+		{"unparseable", `{nope`, "", []string{"render will refuse it until it is valid JSON", "Schema:"}},
+		{"empty constraining", `{"contributions":[{"decision":"d","pushing":["p"],"constraining":[],"durability":"durable"}]}`, "", []string{"render will refuse status-input.json until this is fixed: contributions[0].constraining is empty"}},
 	}
 	for _, c := range cases {
 		dir := project(t, c.input)
@@ -273,8 +276,8 @@ func TestStop(t *testing.T) {
 		{"no opt-in", "", nil},
 		{"renders real content", good, []string{"a real fact"}},
 		{"empty falls back to git facts", `{}`, []string{"no-git, 0 uncommitted, "}},
-		{"invalid contribution falls back", `{"context":["c"],"contributions":[{"decision":"d"}]}`, []string{"uncommitted"}},
-		{"unparseable falls back", `{nope`, []string{"uncommitted"}},
+		{"invalid contribution falls back", `{"context":["c"],"contributions":[{"decision":"d","pushing":["p"],"constraining":[],"durability":"durable"}]}`, []string{"uncommitted", "status-input.json not rendered: contributions[0].constraining is empty"}},
+		{"unparseable falls back", `{nope`, []string{"uncommitted", "status-input.json not rendered: parse JSON: "}},
 	}
 	for _, c := range cases {
 		dir := project(t, c.input)
@@ -291,7 +294,7 @@ func TestStop(t *testing.T) {
 			t.Fatalf("%s: want one object on one line, got %q (%v)", c.name, got, err)
 		}
 		st, _ := os.ReadFile(filepath.Join(dir, statusFileName))
-		if m["systemMessage"] != string(st) {
+		if !strings.HasPrefix(m["systemMessage"], strings.TrimRight(string(st), "\n")) || (len(c.want) == 1 && m["systemMessage"] != string(st)) {
 			t.Errorf("%s: systemMessage differs from status.txt", c.name)
 		}
 		for _, w := range c.want {
@@ -305,6 +308,7 @@ func TestStop(t *testing.T) {
 func TestStopFallbackInGitRepoShowsLastCommit(t *testing.T) {
 	dir := project(t, `{}`)
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // a global ignore file would hide status-input.json
 	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first thing"}} {
 		cmd := execGit(dir, args...)
 		if err := cmd.Run(); err != nil {
@@ -371,4 +375,90 @@ func execGit(dir string, args ...string) *exec.Cmd {
 	c := exec.Command("git", args...)
 	c.Dir = dir
 	return c
+}
+
+func TestToolCountParallelHooksLoseNoIncrement(t *testing.T) {
+	dir := project(t, `{"context":["x"]}`)
+	const n = 40
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := toolCount(nil, nil, dir); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	b, err := os.ReadFile(filepath.Join(dir, countFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct{ Count int }
+	if err := json.Unmarshal(b, &v); err != nil || v.Count != n {
+		t.Fatalf("count %d (%v) in %s, want %d", v.Count, err, b, n)
+	}
+}
+
+func TestToolCountSkipsWhenLockStaysHeld(t *testing.T) {
+	dir := project(t, `{"context":["x"]}`)
+	unlock, err := values.Lock(filepath.Join(dir, countFileName+".lock"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	start := time.Now()
+	if err := toolCount(nil, nil, dir); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Error("hook blocked past its lock wait")
+	}
+	if _, err := os.Stat(filepath.Join(dir, countFileName)); err == nil {
+		t.Error("increment written while the lock was held")
+	}
+}
+
+func TestAllProjectsSwitch(t *testing.T) {
+	prompt := func() string { return run(t, "prompt", "") }
+	// Off: a project without status-input.json stays silent.
+	project(t, "")
+	if got := prompt(); got != "" {
+		t.Fatalf("switch off printed %q", got)
+	}
+	// On: the prompt hook asks Claude to create the file, with the schema.
+	t.Setenv("PELLICLE_ALL_PROJECTS", "1")
+	got := prompt()
+	for _, w := range []string{"no status-input.json", "Create it with real content", `<value name>: took X over Y`} {
+		if !strings.Contains(got, w) {
+			t.Errorf("missing %q in %q", w, got)
+		}
+	}
+	// The other hooks stay silent until the file exists.
+	for _, n := range []string{"stop", "bash-gate", "tool-count", "content-gate"} {
+		if out := run(t, n, `{"tool_input":{"command":"x","file_path":"y"}}`); out != "" {
+			t.Errorf("%s printed %q without a file", n, out)
+		}
+	}
+	if _, err := os.Stat(countFileName); err == nil {
+		t.Error("tool-count wrote a count file")
+	}
+	// A skipped directory is silent even with the switch on.
+	dir := project(t, "")
+	t.Setenv("PELLICLE_VALUES_SKIP", "nothing:"+filepath.Base(dir))
+	if got := prompt(); got != "" {
+		t.Errorf("skipped dir printed %q", got)
+	}
+	// The skip list also silences the other hooks where the file exists.
+	dir = project(t, `{"context":["fact"]}`)
+	t.Setenv("PELLICLE_VALUES_SKIP", filepath.Base(dir))
+	if got := run(t, "stop", `{}`); got != "" {
+		t.Errorf("skipped dir stop printed %q", got)
+	}
+	// Switch off: the skip list does not cover the status hooks.
+	t.Setenv("PELLICLE_ALL_PROJECTS", "")
+	if got := run(t, "stop", `{}`); !strings.Contains(got, "fact") {
+		t.Errorf("switch off, stop printed %q", got)
+	}
 }

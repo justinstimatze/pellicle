@@ -17,20 +17,21 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/justinstimatze/pellicle/internal/lint"
 	"github.com/justinstimatze/pellicle/internal/statusdata"
 )
 
 const (
 	// maxContextLines keeps the newest Context lines and drops the rest
 	// silently: a glance-sized report holds only a few settled facts.
-	maxContextLines = 6
+	maxContextLines = statusdata.MaxContext
 
 	// maxContributions keeps the newest Contributions, at two lines each.
-	maxContributions = 3
+	maxContributions = statusdata.MaxContributions
 
 	// maxConsequences keeps the newest Consequences: more than a couple of
 	// live threads is more than a glance can hold.
-	maxConsequences = 2
+	maxConsequences = statusdata.MaxConsequences
 
 	// maxLineWords truncates any single free-text field to this many words,
 	// as a safety valve for outliers. The number lives in internal/statusdata
@@ -393,38 +394,12 @@ func cappedContributions(d statusdata.StatusData) []statusdata.Contribution {
 	return c
 }
 
-// validateStatusData rejects what render cannot recover from: starter text
-// left over from -init, or a shown Contribution missing pushing,
-// constraining or a valid durability.
-func validateStatusData(d statusdata.StatusData) error {
-	for _, f := range statusdata.ExtractFields(d) {
-		if strings.Contains(f.Text, "REPLACE ME") {
-			return fmt.Errorf("%s still holds the starter text from -init; write real content first", f.Label)
-		}
-	}
-	for _, c := range cappedContributions(d) {
-		if len(c.Pushing) == 0 {
-			return fmt.Errorf("contribution %q: pushing must name at least one factor", c.Decision)
-		}
-		if len(c.Constraining) == 0 {
-			return fmt.Errorf("contribution %q: constraining must name at least one factor", c.Decision)
-		}
-		if c.Durability != "provisional" && c.Durability != "durable" {
-			return fmt.Errorf("contribution %q: durability must be \"provisional\" or \"durable\", got %q", c.Decision, c.Durability)
-		}
-	}
-	return nil
-}
-
 // render renders d as markdown, the format of status.txt: a header line
 // (timestamp and over-budget count), then Context, Contributions and
 // Consequences. toolTally is pre-formatted and, when non-empty, appended to
 // the last Consequence shown. render never reads the tool-count file itself;
 // Main decides whether there is a tally.
 func render(d statusdata.StatusData, toolTally string) (string, error) {
-	if err := validateStatusData(d); err != nil {
-		return "", err
-	}
 	var b strings.Builder
 
 	context := d.Context
@@ -492,13 +467,13 @@ func render(d statusdata.StatusData, toolTally string) (string, error) {
 // `risky_command` are optional and left out of it.
 const initTemplate = `{
   "context": [
-    "REPLACE ME: one settled fact per line, newest last"
+    "REPLACE ME: one settled fact, newest last"
   ],
   "contributions": [
     {
-      "decision": "REPLACE ME: a specific decision that actually happened",
-      "pushing": ["REPLACE ME: a specific factor driving toward this"],
-      "constraining": ["REPLACE ME: a specific factor bounding or limiting it"],
+      "decision": "REPLACE ME: a decision that actually happened",
+      "pushing": ["REPLACE ME: a checkable factor driving it (cite a standing value as \"<value name>: took X over Y\")"],
+      "constraining": ["REPLACE ME: a checkable factor bounding or limiting it"],
       "durability": "provisional"
     }
   ],
@@ -534,7 +509,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if err := os.WriteFile(path, []byte(initTemplate), 0o644); err != nil {
 			return fail("write %s: %v", path, err)
 		}
-		_, _ = fmt.Fprintf(stdout, "wrote %s -- replace the REPLACE ME lines with real content, then run: pellicle status render\n", path)
+		_, _ = fmt.Fprintf(stdout, "wrote %s -- replace every REPLACE ME line with real content (pellicle status render refuses until you do), then run: pellicle status render\n", path)
 		return 0
 	}
 
@@ -562,6 +537,11 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var d statusdata.StatusData
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return fail("parse JSON: %v", err)
+	}
+	// Validate the whole file, before the caps, so a reason names the entry
+	// as it sits in the file. Only entries render shows can be errors.
+	if errs, _ := lint.Validate(d, ""); len(errs) > 0 {
+		return fail("%s", errs[0].Line)
 	}
 	d = sanitizeStatusData(d)
 	d = capStatusData(d)

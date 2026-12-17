@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/justinstimatze/pellicle/internal/hook"
 	"os"
 	"path/filepath"
 	"strings"
@@ -181,15 +182,19 @@ func TestStatusAndHookDispatch(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	var out, errb bytes.Buffer
-	if code := run([]string{"status", "render", "-init"}, nil, &out, &errb, time.Now()); code != 0 || !strings.Contains(out.String(), "then run: pellicle status render") {
+	if code := run([]string{"status", "render", "-init"}, nil, &out, &errb, time.Now()); code != 0 || !strings.Contains(out.String(), "refuses until you do") {
 		t.Fatalf("-init %d: %s %s", code, out.String(), errb.String())
 	}
 	if code := run([]string{"status", "render", "-init"}, nil, &out, &errb, time.Now()); code != 1 {
 		t.Fatalf("second -init %d", code)
 	}
 	out.Reset()
-	if code := run([]string{"status", "lint"}, nil, &out, &errb, time.Now()); code != 0 || !strings.Contains(out.String(), "clean") {
+	// The starter is not valid until its REPLACE ME lines are replaced.
+	if code := run([]string{"status", "lint"}, nil, &out, &errb, time.Now()); code != 1 || !strings.Contains(out.String(), "error: context[0] still holds the starter text") {
 		t.Fatalf("lint %d: %s %s", code, out.String(), errb.String())
+	}
+	if code := run([]string{"status", "render"}, strings.NewReader(""), &out, &errb, time.Now()); code != 1 {
+		t.Fatalf("render of the starter %d", code)
 	}
 	out.Reset()
 	if code := run([]string{"hook", "prompt"}, strings.NewReader(""), &out, &errb, time.Now()); code != 0 || !strings.Contains(out.String(), "UserPromptSubmit") {
@@ -237,5 +242,23 @@ func TestIsGoBuildPath(t *testing.T) {
 		if got := isGoBuildPath(path); got != want {
 			t.Errorf("isGoBuildPath(%q) = %v, want %v", path, got, want)
 		}
+	}
+}
+
+func TestHelpAndUnknownCommandPrintFullUsage(t *testing.T) {
+	for _, a := range [][]string{{"help"}, {"-h"}, {"--help"}} {
+		var out, errb bytes.Buffer
+		if code := run(a, nil, &out, &errb, time.Now()); code != 0 || errb.Len() != 0 {
+			t.Fatalf("%v: exit %d, stderr %q", a, code, errb.String())
+		}
+		for _, w := range []string{"values inject", "values list", "values set", "status render", "status lint", "hook " + strings.Join(hook.Names, "|"), "install", "doctor", "uninstall"} {
+			if !strings.Contains(out.String(), w) {
+				t.Errorf("%v: usage lacks %q", a, w)
+			}
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"frobnicate"}, nil, &out, &errb, time.Now()); code != 2 || errb.String() != usage {
+		t.Fatalf("unknown command: exit %d, stderr %q", code, errb.String())
 	}
 }

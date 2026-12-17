@@ -31,6 +31,7 @@ const (
 	statusInputName = "status-input.json"
 	statusFileName  = "status.txt"
 	countFileName   = ".pellicle-tool-count.json"
+	countLockWait   = time.Second
 )
 
 // Run runs the named hook in the working directory and reports whether the
@@ -63,6 +64,32 @@ func Run(name string, stdin io.Reader, stdout io.Writer) (known bool) {
 	return true
 }
 
+// allProjects is the opt-in switch: with PELLICLE_ALL_PROJECTS=1 the prompt
+// hook asks for a status-input.json in any project, except those whose path
+// contains an entry of PELLICLE_VALUES_SKIP. The other hooks stay silent
+// until the file exists.
+func allProjects() bool { return os.Getenv("PELLICLE_ALL_PROJECTS") == "1" }
+
+// skipped reports whether cwd is on the PELLICLE_VALUES_SKIP list. The list
+// only covers the status hooks while the all-projects switch is on.
+func skipped(cwd string) bool {
+	if !allProjects() {
+		return false
+	}
+	for _, s := range strings.Split(os.Getenv("PELLICLE_VALUES_SKIP"), ":") {
+		if s != "" && strings.Contains(cwd, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// active reports whether the status hooks act in cwd: it has a
+// status-input.json and is not skipped.
+func active(cwd string) bool {
+	return !skipped(cwd) && exists(filepath.Join(cwd, statusInputName))
+}
+
 func exists(path string) bool {
 	fi, err := os.Stat(path)
 	return err == nil && !fi.IsDir()
@@ -92,23 +119,47 @@ func hookOutput(event, key, text string) map[string]any {
 func stop(_ io.Reader, out io.Writer, cwd string) error {
 	input := filepath.Join(cwd, statusInputName)
 	status := filepath.Join(cwd, statusFileName)
-	if !exists(input) {
+	if !active(cwd) {
 		return nil
 	}
-	if !hasRealContent(input) || render.Main([]string{"-out", status, input}, nil, io.Discard, io.Discard) != 0 {
-		// Nothing real to show, or render rejected it as invalid (a
-		// Contribution missing pushing/constraining): synthetic git facts.
-		b, err := json.Marshal(gitSummary(cwd, time.Now()))
-		if err != nil {
-			return err
+	reason := ""
+	if hasRealContent(input) || !parses(input) {
+		var stderr bytes.Buffer
+		if render.Main([]string{"-out", status, input}, nil, io.Discard, &stderr) == 0 {
+			return emitStatus(out, status, "")
 		}
-		render.Main([]string{"-out", status}, bytes.NewReader(b), io.Discard, io.Discard)
+		reason = strings.TrimPrefix(strings.TrimSpace(stderr.String()), "pellicle status render: ")
+		if reason != "" {
+			reason = statusInputName + " not rendered: " + reason
+		}
 	}
+	// Nothing real to show, or render rejected it: synthetic git facts.
+	b, err := json.Marshal(gitSummary(cwd, time.Now()))
+	if err != nil {
+		return err
+	}
+	render.Main([]string{"-out", status}, bytes.NewReader(b), io.Discard, io.Discard)
+	return emitStatus(out, status, reason)
+}
+
+// emitStatus emits status.txt as the systemMessage, with a reason line under
+// it when status-input.json was not rendered.
+func emitStatus(out io.Writer, status, reason string) error {
 	b, err := os.ReadFile(status)
 	if err != nil {
 		return nil
 	}
-	return emit(out, map[string]string{"systemMessage": string(b)})
+	msg := string(b)
+	if reason != "" {
+		msg = strings.TrimRight(msg, "\n") + "\n\n" + reason + "\n"
+	}
+	return emit(out, map[string]string{"systemMessage": msg})
+}
+
+// parses reports whether path holds JSON that decodes as status data.
+func parses(path string) bool {
+	_, err := lint.Load(path)
+	return err == nil
 }
 
 // hasRealContent: status-input.json has at least one Context, Contribution
@@ -173,8 +224,15 @@ func gitSummary(cwd string, now time.Time) statusdata.StatusData {
 // prompt is the UserPromptSubmit hook: it nudges Claude to refresh
 // status.txt when it is missing or older than STALE_MINUTES (default 7).
 func prompt(_ io.Reader, out io.Writer, cwd string) error {
-	if !exists(filepath.Join(cwd, statusInputName)) {
+	if skipped(cwd) {
 		return nil
+	}
+	if !exists(filepath.Join(cwd, statusInputName)) {
+		if !allProjects() {
+			return nil
+		}
+		msg := "pellicle: this project has no " + statusInputName + ". Create it with real content (a settled fact, a decision, the next step) so the report can show it. " + SchemaReminder
+		return emit(out, hookOutput("UserPromptSubmit", "additionalContext", msg))
 	}
 	stale := 7
 	if n, err := strconv.Atoi(os.Getenv("STALE_MINUTES")); err == nil && n >= 0 {
@@ -185,9 +243,13 @@ func prompt(_ io.Reader, out io.Writer, cwd string) error {
 			return nil
 		}
 	}
-	msg := fmt.Sprintf("pellicle: status.txt hasn't been refreshed in %d+ min. If this turn does anything worth reflecting (a decision, a fix, a milestone), regenerate it before finishing: pellicle status render -out status.txt status-input.json with real content.", stale)
+	msg := fmt.Sprintf("pellicle: status.txt hasn't been refreshed in %d+ min. If this turn does anything worth reflecting (a decision, a fix, a milestone), update status-input.json with real content before finishing; the Stop hook renders it. %s", stale, SchemaReminder)
 	return emit(out, hookOutput("UserPromptSubmit", "additionalContext", msg))
 }
+
+// SchemaReminder is the one-line schema Claude is shown where it writes
+// status-input.json.
+const SchemaReminder = `Schema: {"context":[str],"contributions":[{"decision":str,"pushing":[str],"constraining":[str],"durability":"provisional"|"durable"}],"consequences":[{"next":str,"leads_to":str}]}; pushing and constraining each need a factor, and when a standing value decided it, make the first factor "<value name>: took X over Y".`
 
 // bashGate is the PreToolUse (Bash) hook that makes a Consequence's `risky`
 // flag operational: when the newest Consequence is risky and names a
@@ -199,7 +261,7 @@ func prompt(_ io.Reader, out io.Writer, cwd string) error {
 // whenever anything is uncertain.
 func bashGate(in io.Reader, out io.Writer, cwd string) error {
 	input := filepath.Join(cwd, statusInputName)
-	if !exists(input) {
+	if !active(cwd) {
 		return nil
 	}
 	var call struct {
@@ -267,14 +329,19 @@ func text(v any) string {
 // in .pellicle-tool-count.json, the raw material behind render's "N calls,
 // Xm" tally; render alone decides when a goal is new and resets the counter.
 // It does not read stdin. A malformed count file is left untouched (render
-// repairs it on the next render of a new goal). The read-modify-write is not
-// locked, so a lost increment under a true race is accepted: the tally is a
-// proportionality signal, not a ledger. The write is a temp file plus
-// rename, so racing writes cannot leave truncated JSON.
+// repairs it on the next render of a new goal). The read-modify-write runs
+// under a flock on .pellicle-tool-count.json.lock; when the lock is not
+// free within countLockWait the increment is skipped rather than blocking
+// the tool call. The write is a temp file plus rename.
 func toolCount(_ io.Reader, _ io.Writer, cwd string) error {
-	if !exists(filepath.Join(cwd, statusInputName)) {
+	if !active(cwd) {
 		return nil
 	}
+	unlock, err := values.Lock(filepath.Join(cwd, countFileName+".lock"), countLockWait)
+	if err != nil {
+		return nil
+	}
+	defer unlock()
 	countFile := filepath.Join(cwd, countFileName)
 	now := float64(time.Now().Unix())
 	cur := struct {
@@ -326,14 +393,15 @@ func toolCount(_ io.Reader, _ io.Writer, cwd string) error {
 }
 
 // contentGate is the PostToolUse (Edit|Write) hook: right after Claude edits
-// this project's status-input.json it runs the length lint and hands any
-// over-budget fields back as additionalContext. Warn-only, never a
-// permissionDecision: a field running long is a nudge, not a reason to
-// refuse the write. The edited path is checked before anything else is
-// read, so an edit anywhere else costs one string comparison.
+// this project's status-input.json it runs the validator and hands back,
+// as additionalContext, the errors (render will refuse the file) and the
+// warnings (over-budget fields, citations that do not match a value). Never
+// a permissionDecision: it is a nudge. The edited path is checked before
+// anything else is read, so an edit anywhere else costs one string
+// comparison.
 func contentGate(in io.Reader, out io.Writer, cwd string) error {
 	input := filepath.Join(cwd, statusInputName)
-	if !exists(input) {
+	if !active(cwd) {
 		return nil
 	}
 	var call struct {
@@ -344,37 +412,52 @@ func contentGate(in io.Reader, out io.Writer, cwd string) error {
 	if json.NewDecoder(in).Decode(&call) != nil || call.ToolInput.FilePath != input {
 		return nil
 	}
+	d, err := lint.Load(input)
+	if err != nil {
+		return emit(out, hookOutput("PostToolUse", "additionalContext", "pellicle status lint: "+err.Error()+"; render will refuse it until it is valid JSON. "+SchemaReminder))
+	}
+	errs, warns := lint.Validate(d, values.Path())
 	var msgs []string
-	if cited, err := lint.Values(input, values.Path()); err == nil && len(cited) > 0 {
-		lines := make([]string, len(cited))
-		for i, c := range cited {
-			lines[i] = c.Line
+	if len(errs) > 0 {
+		lines := make([]string, len(errs))
+		for i, e := range errs {
+			lines[i] = e.Line
 		}
-		msgs = append(msgs, "pellicle status lint: "+strings.Join(lines, "; "))
+		msgs = append(msgs, "pellicle status lint: render will refuse status-input.json until this is fixed: "+strings.Join(lines, "; "))
 	}
-	over, err := lint.Check(input)
-	if err != nil || len(over) == 0 {
-		if len(msgs) == 0 {
-			return nil
+	var over []lint.Issue
+	var cited []string
+	for _, w := range warns {
+		if w.Kind == lint.KindBudget {
+			over = append(over, w)
+		} else {
+			cited = append(cited, w.Line)
 		}
-		return emit(out, hookOutput("PostToolUse", "additionalContext", strings.Join(msgs, "\n")))
 	}
-	// Field labels only: the offending text is already in the file Claude
-	// just wrote. The newest five, not the oldest: arrays are append-only by
-	// convention, so a backlog of old violations sits at the front and the
-	// fields just written at the end.
-	shown := over
-	if len(shown) > 5 {
-		shown = shown[len(shown)-5:]
+	if len(cited) > 0 {
+		msgs = append(msgs, "pellicle status lint: "+strings.Join(cited, "; "))
 	}
-	labels := make([]string, len(shown))
-	for i, o := range shown {
-		labels[i] = o.Label
+	if len(over) > 0 {
+		// Field labels only: the offending text is already in the file Claude
+		// just wrote. The newest five, not the oldest: arrays are append-only by
+		// convention, so a backlog of old violations sits at the front and the
+		// fields just written at the end.
+		shown := over
+		if len(shown) > 5 {
+			shown = shown[len(shown)-5:]
+		}
+		labels := make([]string, len(shown))
+		for i, o := range shown {
+			labels[i] = o.Label
+		}
+		list := strings.Join(labels, ", ")
+		if len(over) > 5 {
+			list += fmt.Sprintf(" (+%d older)", len(over)-5)
+		}
+		msgs = append(msgs, fmt.Sprintf("pellicle status lint: %d field(s) over render's own length budget in status-input.json (%s) -- render will silently truncate these with … at maxLineWords=%d. Tighten them now if they're still load-bearing, or leave them if the truncation is fine.", len(over), list, statusdata.MaxFieldWords))
 	}
-	list := strings.Join(labels, ", ")
-	if len(over) > 5 {
-		list += fmt.Sprintf(" (+%d older)", len(over)-5)
+	if len(msgs) == 0 {
+		return nil
 	}
-	msg := fmt.Sprintf("pellicle status lint: %d field(s) over render's own length budget in status-input.json (%s) -- render will silently truncate these with … at maxLineWords=%d. Tighten them now if they're still load-bearing, or leave them if the truncation is fine.", len(over), list, statusdata.MaxFieldWords)
-	return emit(out, hookOutput("PostToolUse", "additionalContext", strings.Join(append(msgs, msg), "\n")))
+	return emit(out, hookOutput("PostToolUse", "additionalContext", strings.Join(msgs, "\n")))
 }

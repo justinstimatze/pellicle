@@ -231,26 +231,19 @@ func TestRenderConsequencesCap(t *testing.T) {
 	}
 }
 
-func TestRenderContributionValidation(t *testing.T) {
-	_, err := render(statusdata.StatusData{Contributions: []statusdata.Contribution{
-		{Decision: "d", Constraining: []string{"c"}, Durability: "durable"},
-	}}, "")
-	if err == nil {
-		t.Error("empty pushing: want an error, got nil")
+func TestRenderRefusesInvalidContributions(t *testing.T) {
+	cases := []struct{ name, contribution, want string }{
+		{"empty pushing", `{"decision":"d","pushing":[],"constraining":["c"],"durability":"durable"}`, "contributions[0].pushing is empty"},
+		{"empty constraining", `{"decision":"d","pushing":["p"],"constraining":[],"durability":"durable"}`, "contributions[0].constraining is empty"},
+		{"bad durability", `{"decision":"d","pushing":["p"],"constraining":["c"],"durability":"sort-of"}`, "contributions[0].durability must be"},
+		{"starter text", `{"decision":"REPLACE ME: x","pushing":["p"],"constraining":["c"],"durability":"durable"}`, "contributions[0].decision still holds the starter text"},
 	}
-
-	_, err = render(statusdata.StatusData{Contributions: []statusdata.Contribution{
-		{Decision: "d", Pushing: []string{"p"}, Durability: "durable"},
-	}}, "")
-	if err == nil {
-		t.Error("empty constraining: want an error, got nil")
-	}
-
-	_, err = render(statusdata.StatusData{Contributions: []statusdata.Contribution{
-		{Decision: "d", Pushing: []string{"p"}, Constraining: []string{"c"}, Durability: "sort-of"},
-	}}, "")
-	if err == nil {
-		t.Error("invalid durability: want an error, got nil")
+	for _, c := range cases {
+		var out, errb strings.Builder
+		in := `{"contributions":[` + c.contribution + `]}`
+		if code := Main(nil, strings.NewReader(in), &out, &errb); code != 1 || !strings.Contains(errb.String(), c.want) || out.Len() != 0 {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q, want %q", c.name, code, out.String(), errb.String(), c.want)
+		}
 	}
 }
 

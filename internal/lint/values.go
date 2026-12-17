@@ -1,9 +1,7 @@
 package lint
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 
@@ -15,24 +13,16 @@ import (
 // instructions ask: "<value name>: took X over Y".
 var citation = regexp.MustCompile(`(?i)^\s*([^:]{2,80}?)\s*:\s*took\b.*\bover\b`)
 
-// Values checks every value citation in the Contributions against the
+// citations checks every value citation in the Contributions against the
 // values file: the name must be one of the person's values, and the
 // citation must be its list's first factor, the only one render shows. No
 // values file means nothing to check.
-func Values(path, valuesPath string) ([]Over, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	var d statusdata.StatusData
-	if err := json.Unmarshal(raw, &d); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
-	}
+func citations(d statusdata.StatusData, valuesPath string) ([]Issue, error) {
 	items, err := values.Load(valuesPath)
 	if err != nil || len(items) == 0 {
 		return nil, err
 	}
-	var out []Over
+	var out []Issue
 	check := func(label string, list []string) {
 		for j, f := range list {
 			m := citation.FindStringSubmatch(f)
@@ -42,9 +32,9 @@ func Values(path, valuesPath string) ([]Over, error) {
 			l := fmt.Sprintf("%s[%d]", label, j)
 			name := strings.TrimSpace(m[1])
 			if !known(items, name) {
-				out = append(out, Over{l, fmt.Sprintf("%s: cites %q, which is not one of the values in %s (closest: %q)", l, name, valuesPath, closest(items, name))})
+				out = append(out, Issue{l, fmt.Sprintf("%s: cites %q, which is not one of the values in %s (closest: %q)", l, name, valuesPath, closest(items, name)), KindCitation})
 			} else if j > 0 {
-				out = append(out, Over{l, fmt.Sprintf("%s: cites %q but only the first factor is shown; move it to %s[0]", l, name, label)})
+				out = append(out, Issue{l, fmt.Sprintf("%s: cites %q but only the first factor is shown; move it to %s[0]", l, name, label), KindCitation})
 			}
 		}
 	}

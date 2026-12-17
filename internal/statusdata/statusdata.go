@@ -44,3 +44,11 @@ type StatusData struct {
 	Contributions []Contribution `json:"contributions"`
 	Consequences  []Consequence  `json:"consequences"`
 }
+
+// How many of the newest entries render shows from each section. Validation
+// and render share them so they agree on which entries count.
+const (
+	MaxContext       = 6
+	MaxContributions = 3
+	MaxConsequences  = 2
+)

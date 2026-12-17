@@ -53,13 +53,17 @@ func buildVersion() string {
 	return version
 }
 
-const usage = `usage: pellicle values inject|list [--json]|set
+// usage lists every command. The hook names come from hook.Names.
+var usage = `usage: pellicle values inject         SessionStart hook: inject the values list
+       pellicle values list [--json]  print the values
+       pellicle values set            apply a JSON change from stdin
        pellicle status render [-out FILE] [-init] [FILE]
        pellicle status lint [-path FILE]
-       pellicle hook stop|prompt|bash-gate|tool-count|content-gate
+       pellicle hook ` + strings.Join(hook.Names, "|") + `
        pellicle install [--dry-run] [--settings FILE]
        pellicle doctor [--settings FILE]
        pellicle uninstall [--dry-run] [--settings FILE]
+       pellicle help | -h | --help
        pellicle --version
 `
 
@@ -67,6 +71,8 @@ func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, time.Now(
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, now time.Time) int {
 	switch {
+	case len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help"):
+		_, _ = fmt.Fprint(stdout, usage)
 	case len(args) == 1 && (args[0] == "--version" || args[0] == "-v"):
 		_, _ = fmt.Fprintln(stdout, buildVersion())
 	case len(args) == 2 && args[0] == "values" && args[1] == "inject":
@@ -135,7 +141,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, now time.Time
 			}
 		}
 		if !hook.Run(args[1], stdin, stdout) {
-			_, _ = fmt.Fprintf(stderr, "pellicle: no hook named %q (stop, prompt, bash-gate, tool-count, content-gate)\n", args[1])
+			_, _ = fmt.Fprintf(stderr, "pellicle: no hook named %q (%s)\n", args[1], strings.Join(hook.Names, ", "))
+			_, _ = fmt.Fprint(stderr, usage)
 			return 1 // not 2: a hook exiting 2 blocks the tool call
 		}
 	case len(args) >= 1 && (args[0] == "install" || args[0] == "uninstall" || args[0] == "doctor"):
