@@ -65,7 +65,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, now time.Time
 			if items == nil {
 				items = []values.Item{}
 			}
-			_ = json.NewEncoder(stdout).Encode(values.File{Version: 1, SetID: values.SetID(items), Items: items})
+			_ = json.NewEncoder(stdout).Encode(struct {
+				values.File
+				Path string `json:"path"`
+			}{values.File{Version: 1, SetID: values.SetID(items), Items: items}, values.Path()})
 			return 0
 		}
 		if len(items) == 0 {

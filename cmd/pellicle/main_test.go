@@ -75,7 +75,7 @@ func TestRunListSetVersion(t *testing.T) {
 		t.Fatal("list --json failed")
 	}
 	var f values.File
-	if err := json.Unmarshal(out.Bytes(), &f); err != nil || f.SetID != r.SetID || len(f.Items) != 2 {
+	if err := json.Unmarshal(out.Bytes(), &f); err != nil || f.SetID != r.SetID || len(f.Items) != 2 || !strings.Contains(out.String(), `"path":`) {
 		t.Fatalf("list --json %+v %v", f, err)
 	}
 	out.Reset()
