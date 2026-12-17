@@ -1,9 +1,10 @@
-// render-status renders pellicle's status.txt from structured data instead
+// Package render renders pellicle's status.txt from structured data instead
 // of a hand-edited generator script. Input is a JSON document (file arg or
 // stdin) describing Context prose, Contributions (specific decisions with a
 // bias ratio and durability marker), and Consequences (next/leads-to pairs).
 // The three sections are told apart by shape alone -- no printed headers.
-package main
+// It backs `pellicle status render`.
+package render
 
 import (
 	"bytes"
@@ -13,58 +14,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/justinstimatze/pellicle/internal/statusdata"
 )
-
-// version is "dev" by default and baked at release time via
-//
-//	go install -ldflags "-X main.version=$(git describe --tags --always --dirty)" ./cmd/render-status
-//
-// The git tag is the single source of truth — there is no hand-maintained
-// version constant to drift out of sync. buildVersion() resolves it.
-var version = "dev"
-
-// buildVersion reports the binary's version, preferring (in order): a
-// release value baked in via -ldflags; the module version when installed
-// with `go install …@vX.Y.Z`; the embedded VCS commit (+dirty) for local
-// `go build`. Falls back to "dev" when none is available (e.g. a tarball
-// build outside a git tree).
-func buildVersion() string {
-	if version != "dev" {
-		return version
-	}
-	bi, ok := debug.ReadBuildInfo()
-	if !ok {
-		return version
-	}
-	if v := bi.Main.Version; v != "" && v != "(devel)" {
-		return v
-	}
-	var rev, dirty string
-	for _, s := range bi.Settings {
-		switch s.Key {
-		case "vcs.revision":
-			if len(s.Value) >= 12 {
-				rev = s.Value[:12]
-			} else {
-				rev = s.Value
-			}
-		case "vcs.modified":
-			if s.Value == "true" {
-				dirty = "-dirty"
-			}
-		}
-	}
-	if rev != "" {
-		return rev + dirty
-	}
-	return version
-}
 
 const (
 	// maxContextLines caps Context -- a safety valve, not content policy.
@@ -112,7 +67,7 @@ const (
 	// clause -- the entire reason the field exists). Raised to 20, which
 	// covers that real range and leaves only genuine outliers (few real
 	// lines run past it) truncated. The number itself lives in
-	// internal/statusdata (MaxFieldWords) so lint-content checks the exact
+	// internal/statusdata (MaxFieldWords) so pellicle status lint checks the exact
 	// same budget before render() ever gets a chance to silently truncate
 	// a field, rather than the two tools drifting apart on it.
 	maxLineWords = statusdata.MaxFieldWords
@@ -155,8 +110,8 @@ func statusGlyph(durability string) string {
 }
 
 // contribution, consequence, and statusData moved to
-// internal/statusdata (2026-08-22) so lint-content can parse the same
-// schema render-status does without the two drifting apart on what a
+// internal/statusdata (2026-08-22) so pellicle status lint can parse the same
+// schema status render does without the two drifting apart on what a
 // field is called or how it's shaped.
 
 // sanitizeText strips C0 control characters and DEL from free text before it
@@ -164,7 +119,7 @@ func statusGlyph(durability string) string {
 // echo text read from elsewhere in the conversation (a file, a fetched
 // page) -- an embedded control byte would otherwise survive untouched into
 // a file whose one-row-per-line layout it can break, and into the Stop
-// hook's systemMessage JSON, which status-fallback.sh builds from this
+// hook's systemMessage JSON, which `pellicle hook stop` builds from this
 // file's raw bytes (jq escapes them safely either way, but there's no
 // reason to carry a stray control character into a transcript at all).
 func sanitizeText(s string) string {
@@ -181,7 +136,7 @@ func sanitizeText(s string) string {
 // trust the strings it holds without re-sanitizing at each call site.
 // RiskyCommand is deliberately not
 // included here -- render() never displays it (it's read straight out of
-// status-input.json by status-risk-gate.sh, not through this binary at
+// status-input.json by pellicle hook bash-gate, not through this binary at
 // all), so sanitizing it here wouldn't reach the place it actually matters.
 func sanitizeStatusData(d statusdata.StatusData) statusdata.StatusData {
 	for i := range d.Context {
@@ -208,7 +163,7 @@ func sanitizeStatusData(d statusdata.StatusData) statusdata.StatusData {
 // maxContributions, maxConsequences) --
 // duplicated as a no-op here, not a new truncation rule: those caps only
 // ever trimmed what got displayed, while status-input.json itself kept
-// every entry ever written, forever. That gap is why lint-content's
+// every entry ever written, forever. That gap is why pellicle status lint's
 // over-budget count only ever climbed turn over turn: most of what it
 // flagged hadn't been shown in status.txt for dozens of turns already, not
 // because it was too long, but because it had aged out of every section's
@@ -251,8 +206,8 @@ func marshalPrunedInput(d statusdata.StatusData) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// toolCount is the sidecar status-tool-count.sh increments on every tool
-// call and render-status resets whenever it sees a new goal -- the
+// toolCount is the sidecar `pellicle hook tool-count` increments on every tool
+// call and status render resets whenever it sees a new goal -- the
 // objective, externally-computed proportionality signal this feature
 // exists to provide. The failure mode it's for: rabbit holes
 // (disproportionate effort on the current goal, unnoticed) don't have a
@@ -307,18 +262,18 @@ func expireStaleConsequence(d statusdata.StatusData, tc toolCount) statusdata.St
 	return d
 }
 
-// toolCountFile is cwd-relative -- NOT derived from -out. render-status is
+// toolCountFile is cwd-relative -- NOT derived from -out. status render is
 // always invoked from the project root by every existing convention in
 // this codebase (status-input.json and status.txt are both bare relative
 // names already), so this isn't a new assumption -- and it has to be this
-// exact literal path, since it's also the path status-tool-count.sh
+// exact literal path, since it's also the path `pellicle hook tool-count`
 // itself reads and writes.
 const toolCountFile = ".pellicle-tool-count.json"
 
 // readToolCount reads path's tool-count sidecar. A missing or malformed
 // file both return the zero value (empty Goal), which syncToolCount below
 // treats identically to "no prior goal ever recorded" -- this doubles as
-// the recovery path for a count file status-tool-count.sh's own
+// the recovery path for a count file `pellicle hook tool-count`'s own
 // best-effort writes left corrupted: readToolCount here won't repair it,
 // but syncToolCount will, the next time a real render sees a "new" goal
 // against an empty one and overwrites the file.
@@ -334,10 +289,10 @@ func readToolCount(path string) toolCount {
 	return tc
 }
 
-// writeToolCount persists a reset tally -- the one write render-status
+// writeToolCount persists a reset tally -- the one write status render
 // itself ever performs on this file; every other write is status-tool-
 // count.sh's own per-tool-call increment. Not atomic (no
-// temp-file-then-rename): the same tradeoff status-tool-count.sh's own
+// temp-file-then-rename): the same tradeoff `pellicle hook tool-count`'s own
 // comment names for its increments applies here too -- an occasional lost
 // update is an acceptable cost for a proportionality signal, not an exact
 // ledger, and the two writers (this function, the hook script) racing
@@ -351,8 +306,8 @@ func writeToolCount(path string, tc toolCount) error {
 }
 
 // atomicWriteFile writes data to path via a temp file in the same directory
-// plus a rename, so no reader (status-tool-count.sh's own read-modify-write,
-// or a concurrent render-status invocation) ever observes a partial write
+// plus a rename, so no reader (`pellicle hook tool-count`'s own read-modify-write,
+// or a concurrent status render invocation) ever observes a partial write
 // -- two racing
 // plain writes to the same path can otherwise interleave into truncated,
 // invalid JSON, not just a lost update. os.Rename also doesn't follow a
@@ -395,7 +350,7 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 // a new one, which is exactly the proportionality judgment this feature
 // exists to keep honest. A matching goal returns cur completely
 // unchanged, for the caller to display as-is -- incrementing count is
-// status-tool-count.sh's job on the next tool call, not render's.
+// `pellicle hook tool-count`'s job on the next tool call, not render's.
 func syncToolCount(cur toolCount, goal string, now int64) (toolCount, bool) {
 	if cur.Goal == goal {
 		return cur, false
@@ -575,7 +530,7 @@ func validateStatusData(d statusdata.StatusData) error {
 }
 
 // render renders status-input.json as markdown -- status.txt's own format,
-// which status-fallback.sh's Stop hook drops into Claude Code's own
+// which `pellicle hook stop`'s Stop hook drops into Claude Code's own
 // transcript via the hook's systemMessage field, where it renders as real
 // markdown. A header line (timestamp + over-budget diagnostic) leads,
 // followed by one section order (Context -> Contributions -> Consequences),
@@ -664,7 +619,7 @@ func render(d statusdata.StatusData, toolTally string) (string, error) {
 // Consequence field, left out of the scaffold below on the same basis --
 // set only when a risky next action reduces to one specific, identifiable
 // shell command (a literal substring like "push --force", not prose); it's
-// what status-risk-gate.sh matches against to escalate that one command to
+// what pellicle hook bash-gate matches against to escalate that one command to
 // a permission prompt, not something every risky Consequence needs.
 const initTemplate = `{
   "context": [
@@ -688,49 +643,48 @@ const initTemplate = `{
 }
 `
 
-func main() {
-	out := flag.String("out", "", "output path (default: stdout)")
-	showVersion := flag.Bool("version", false, "print version and exit")
-	initFlag := flag.Bool("init", false, "write a starter status-input.json to the current directory and exit")
-	flag.Parse()
-
-	if *showVersion {
-		fmt.Println("render-status", buildVersion())
-		return
+// Main runs `pellicle status render` and returns the exit code.
+func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("status render", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	out := fs.String("out", "", "output path (default: stdout)")
+	initFlag := fs.Bool("init", false, "write a starter status-input.json to the current directory and exit")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	fail := func(format string, a ...any) int {
+		_, _ = fmt.Fprintf(stderr, "pellicle status render: "+format+"\n", a...)
+		return 1
 	}
 
 	if *initFlag {
 		const path = "status-input.json"
 		if _, err := os.Stat(path); err == nil {
-			fmt.Fprintf(os.Stderr, "render-status: %s already exists, not overwriting\n", path)
-			os.Exit(1)
+			return fail("%s already exists, not overwriting", path)
 		}
 		if err := os.WriteFile(path, []byte(initTemplate), 0o644); err != nil {
-			fmt.Fprintf(os.Stderr, "render-status: write %s: %v\n", path, err)
-			os.Exit(1)
+			return fail("write %s: %v", path, err)
 		}
-		fmt.Printf("wrote %s -- fill in real content, then render with: render-status -out status.txt %s\n", path, path)
-		return
+		_, _ = fmt.Fprintf(stdout, "wrote %s -- fill in real content, then render with: pellicle status render -out status.txt %s\n", path, path)
+		return 0
 	}
 
 	var raw []byte
 	var err error
 	var inputPath string
-	if args := flag.Args(); len(args) > 0 {
-		inputPath = args[0]
+	if rest := fs.Args(); len(rest) > 0 {
+		inputPath = rest[0]
 		raw, err = os.ReadFile(inputPath)
 	} else {
-		raw, err = io.ReadAll(os.Stdin)
+		raw, err = io.ReadAll(stdin)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "render-status: read input: %v\n", err)
-		os.Exit(1)
+		return fail("read input: %v", err)
 	}
 
 	var d statusdata.StatusData
 	if err := json.Unmarshal(raw, &d); err != nil {
-		fmt.Fprintf(os.Stderr, "render-status: parse JSON: %v\n", err)
-		os.Exit(1)
+		return fail("parse JSON: %v", err)
 	}
 	d = sanitizeStatusData(d)
 	d = capStatusData(d)
@@ -739,7 +693,7 @@ func main() {
 	// attach it to -- no Consequences means nothing for the tally to be
 	// "next to". .pellicle-tool-count.json is read from the current
 	// directory, not derived from *out (see toolCountFile's own comment) --
-	// status-tool-count.sh writes the same literal relative path.
+	// `pellicle hook tool-count` writes the same literal relative path.
 	var toolTally string
 	var tc toolCount
 	if len(d.Consequences) > 0 {
@@ -748,7 +702,7 @@ func main() {
 		var err error
 		tc, err = loadToolTally(toolCountFile, goal, now)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "render-status: write %s: %v\n", toolCountFile, err)
+			_, _ = fmt.Fprintf(stderr, "pellicle status render: write %s: %v\n", toolCountFile, err)
 		}
 		d = expireStaleConsequence(d, tc)
 		if len(d.Consequences) > 0 {
@@ -758,38 +712,35 @@ func main() {
 
 	rendered, err := render(d, toolTally)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "render-status: %v\n", err)
-		os.Exit(1)
+		return fail("%v", err)
 	}
 
 	if *out == "" {
-		fmt.Print(rendered)
-		return
+		_, _ = fmt.Fprint(stdout, rendered)
+		return 0
 	}
 	if err := atomicWriteFile(*out, []byte(rendered), 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "render-status: write %s: %v\n", *out, err)
-		os.Exit(1)
+		return fail("write %s: %v", *out, err)
 	}
 
 	// Prune the input file itself down to what capStatusData already kept,
 	// not just the rendered view -- without this, render()'s own
 	// keep-newest caps only ever trimmed what status.txt showed, while
 	// status-input.json kept every entry ever written, forever. That's
-	// why lint-content's backlog only ever grew: it was flagging fields
+	// why pellicle status lint's backlog only ever grew: it was flagging fields
 	// no render had shown in dozens of turns, not fields anyone would
 	// actually see truncated. Only when given a real file path -- stdin
-	// input (status-fallback.sh's synthetic git-fallback JSON) has no
+	// input (`pellicle hook stop`'s synthetic git-fallback JSON) has no
 	// sibling path to write back to, and isn't the real status-input.json
 	// content to begin with.
 	if inputPath != "" {
 		pruned, err := marshalPrunedInput(d)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "render-status: marshal pruned %s: %v\n", inputPath, err)
-			os.Exit(1)
+			return fail("marshal pruned %s: %v", inputPath, err)
 		}
 		if err := atomicWriteFile(inputPath, pruned, 0o644); err != nil {
-			fmt.Fprintf(os.Stderr, "render-status: write pruned %s: %v\n", inputPath, err)
-			os.Exit(1)
+			return fail("write pruned %s: %v", inputPath, err)
 		}
 	}
+	return 0
 }

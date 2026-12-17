@@ -6,9 +6,9 @@ import (
 )
 
 // Field is one free-text string pulled out of a StatusData, labelled with
-// where it came from and word-budgeted the way render-status would
-// budget it (MaxFieldWords). Shared by lint-content (which reports over-budget
-// fields at write time) and render-status (which counts them for its own
+// where it came from and word-budgeted the way status render would
+// budget it (MaxFieldWords). Shared by pellicle status lint (which reports over-budget
+// fields at write time) and status render (which counts them for its own
 // diagnostic strip) so the two can't drift apart on what counts as over.
 type Field struct {
 	Label  string
@@ -44,7 +44,7 @@ func ExtractFields(d StatusData) []Field {
 
 // OverBudget reports a field's word count and whether it exceeds its
 // budget -- strings.Fields, not cope's old regex tokenizer, so this counts
-// exactly the way render-status's own truncateWords does.
+// exactly the way status render's own truncateWords does.
 func OverBudget(f Field) (words int, over bool) {
 	n := len(strings.Fields(f.Text))
 	return n, n > f.Budget

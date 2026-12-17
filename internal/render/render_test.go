@@ -1,4 +1,4 @@
-package main
+package render
 
 import (
 	"encoding/json"
@@ -196,7 +196,7 @@ func TestRenderRiskyConsequenceUsesWarningGlyph(t *testing.T) {
 }
 
 func TestRenderAcceptsRiskyCommandWithoutDisplayingIt(t *testing.T) {
-	// risky_command is operational metadata for status-risk-gate.sh, not
+	// risky_command is operational metadata for pellicle hook bash-gate, not
 	// reader-facing content -- render() should accept the field (not choke
 	// on it) but never print the literal command text into status.txt.
 	cs := []statusdata.Consequence{
@@ -390,7 +390,7 @@ func TestLoadToolTallyNewGoalResetsAndPersists(t *testing.T) {
 	}
 	// The reset has to actually land on disk, not just be returned --
 	// the NEXT render (and every tool call in between, via
-	// status-tool-count.sh) needs to see it too.
+	// pellicle hook tool-count) needs to see it too.
 	if onDisk := readToolCount(path); onDisk != tc {
 		t.Errorf("on-disk state after reset = %+v, want it to match the returned tally %+v", onDisk, tc)
 	}
@@ -405,7 +405,7 @@ func TestLoadToolTallySameGoalPreservesCountAndDoesNotWrite(t *testing.T) {
 	// Make the file itself read-only so any write attempt (not just a
 	// changed one) would fail -- proves the same-goal branch genuinely
 	// skips the write rather than happening to round-trip identical
-	// bytes. Incrementing count is status-tool-count.sh's job on the
+	// bytes. Incrementing count is pellicle hook tool-count's job on the
 	// next tool call, not this function's.
 	if err := os.Chmod(path, 0o400); err != nil {
 		t.Fatal(err)
