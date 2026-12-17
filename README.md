@@ -264,23 +264,27 @@ delegated agent gets in the same words.
 ## Install
 
 ```
-make install
+git clone https://github.com/justinstimatze/pellicle && cd pellicle
+make install build
+pellicle install --dry-run    # shows the hooks it would add to ~/.claude/settings.json
+pellicle install
 ```
 
-Installs `render-status`, `lint-content` and `pellicle` (Go binaries) to `$GOBIN`, or
-`$(go env GOPATH)/bin` if unset. The five `status-*.sh` hooks (see
-[Wiring it up](#wiring-it-up)) are registered straight from this repo
-checkout, never copied anywhere — each one self-locates `render-status`
-relative to its own script path.
-
-`make build` builds local `./render-status` and `./lint-content` binaries
-instead, version-stamped from the current git tag (`make version` prints
-what a build would stamp). `make test` runs `render-status`'s test suite —
-the pure functions (render caps and validation) are covered; the bash scripts are not.
+`make install` puts `render-status`, `lint-content` and `pellicle` in
+`$GOBIN` (or `$(go env GOPATH)/bin`); `make build` also builds them in the
+checkout, where the five `status-*.sh` hooks find `render-status` beside
+them. `pellicle install` merges six hooks into your user settings: the five
+status hooks, each wrapped so a failure never blocks a turn, and `pellicle
+values inject` at SessionStart. It adds only what is missing (an event that
+already runs a command naming the same script is left alone, so your own
+wrappers survive), keeps the file's other contents and key order, writes a
+timestamped backup first, and refuses a settings file that does not parse.
+`--settings FILE` targets another file, `--dir` another checkout. `make
+version` prints what a build would stamp; `make test` runs the tests.
 
 ## Wiring it up
 
-**These hooks**, merged into `~/.claude/settings.json` once so they run in
+`pellicle install` writes these for you. By hand, **these hooks**, merged into `~/.claude/settings.json` once so they run in
 every project but only act where a project has actually opted in (replace
 `/path/to/` with wherever this repo is checked out):
 

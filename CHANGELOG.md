@@ -23,6 +23,9 @@ No tagged release yet. Everything below is on `main`.
   not hold, firmness 1-5) with a content-hash set id, and tells Claude to
   name the value a decision used as that decision's first ↑/↓ line and how
   to pass values to delegated agents. Never fails a session start.
+- `pellicle install [--dry-run]`: merges the six hooks into Claude Code
+  settings, adding only what is missing, keeping key order and existing
+  commands, with a backup; refuses a file that does not parse.
 - `pellicle values set`: the one writer of the values file, by name, under
   a lock with an atomic rename; never overwrites a file that does not parse.
 - A second momentum series alongside the provisional-ratio sparkline:
