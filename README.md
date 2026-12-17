@@ -27,7 +27,7 @@ tradeoff taken the wrong way shows up a turn early.
 ```
 go install github.com/justinstimatze/pellicle/cmd/pellicle@latest
 pellicle install --dry-run    # shows the hooks it would add to ~/.claude/settings.json
-pellicle install
+pellicle install              # adds them and prints what to do next
 pellicle doctor
 ```
 
@@ -40,18 +40,22 @@ removes only entries whose command is exactly what `install` writes. Both
 Start a new Claude Code session after installing: hooks and values load at
 session start. `pellicle help` (also `-h`, `--help`) lists every command.
 
-Hooks do nothing in a directory without a `status-input.json`.
+Hooks do nothing in a directory without a `status-input.json`. A skipped
+directory prints nothing, on purpose: a silent hook cannot clutter a project
+that never opted in.
 
 ## Getting started
 
 ```
-pellicle install
 cd your-project
 pellicle status render -init    # writes a starter status-input.json
 ```
 
-Add these to the project's `.gitignore` (the last three are leftovers of
-atomic writes and the tally lock):
+Add these to the project's `.gitignore`. Every file pellicle can create in a
+project is covered: the report and its input, the tool-call tally and its lock
+file (`.pellicle-tool-count.json.lock`, left in place on purpose; it is only
+what `flock` locks on), and temp files of atomic writes that a killed process
+can leave behind:
 
 ```
 status-input.json
@@ -67,9 +71,11 @@ Content model); `pellicle status lint` says which. Or leave that to Claude,
 whose prompt hook reminds it of the schema and to refresh the file each turn.
 All sessions in one project share `status-input.json`, `status.txt` and the
 tally; the last writer wins, and the tally is approximate under parallel
-subagents. Then `pellicle status render` reads
-`status-input.json` and writes `status.txt` in the current directory; the Stop
-hook does the same at the end of every turn.
+subagents. Then `pellicle status render` with no arguments reads
+`status-input.json` in the current directory and writes `status.txt`, whether
+or not stdin is a terminal; it reads stdin only when given `-` or when there is
+no such file (and gives up after about 5 seconds if nothing arrives). The Stop
+hook renders the same way at the end of every turn.
 
 Create a first value (see Standing values) by piping a change to
 `pellicle values set`:
@@ -148,10 +154,19 @@ else `~/.local/share/pellicle/values.json`:
 ]}
 ```
 
+Beside it pellicle keeps `values.json.bak` (the previous version),
+`values.json.lock` (what `values set` locks on; leave it) and `injected.jsonl`.
+
 `weight` is 1-5: 5 holds unless the person says otherwise, 3 is the default,
 1-2 only break ties. `pellicle values inject` (the SessionStart hook) reads the
-hook's JSON (`session_id`, `cwd`) on stdin, so by hand run
-`echo '{}' | pellicle values inject`. It hands the list to Claude with instructions to cite a value as the first `↑` or `↓`
+hook's JSON (`session_id`, `cwd`) on stdin (waiting at most 2 seconds). To try
+it by hand:
+
+```
+echo '{}' | pellicle values inject
+```
+
+It hands the list to Claude with instructions to cite a value as the first `↑` or `↓`
 line of the contribution that rests on it.
 
 - `pellicle values list [--json]` prints the list and its set id (a hash of
@@ -162,7 +177,19 @@ line of the contribution that rests on it.
   lock with an atomic rename (giving up with an error after about 10 seconds if
   another writer holds the lock), refuses a file that does not parse, refuses a
   rename onto a name already in the list, and prints what it did with the new
-  set id.
+  set id. It keeps the file it replaces as `values.json.bak` (one copy, same
+  permissions) and keeps fields it does not know, on the file and on each
+  value. It reads stdin only when it is not a terminal and gives up after
+  about 5 seconds.
+- `pellicle values restore` copies `values.json.bak` back as the values file
+  and keeps the file it replaces as `values.json.bak`, so recovery is one
+  command and can be undone by running it again.
+- Hand edits are allowed. `values set` stores a `set_id` (a hash of the
+  values); when the stored one is missing or no longer matches, `pellicle
+  doctor` warns "values.json was changed outside pellicle values set" and
+  `values inject` adds a line saying so to the session. If `values inject`
+  cannot read the file, the session starts with a line saying the file is
+  unreadable and to restore from `values.json.bak`, and the hook still exits 0.
 - Delegation: Claude passes a delegated agent only the values that bear on
   the task, verbatim with the set id; values received from another agent can
   only make it more careful.
@@ -214,8 +241,11 @@ the installed binary by absolute path.
 | `PostToolUse` (`Edit\|Write`) | `pellicle hook content-gate` | After an edit to `status-input.json`, tells Claude what render will refuse and which fields are over budget or cite an unknown value. Never blocks. |
 
 No hook fails or blocks a turn: an internal error ends in no output and exit
-0, and every hook but `values inject` exits at once where `status-input.json`
-is missing.
+0. Every hook reads its input with a 2-second deadline. Where `status-input.json`
+is missing, `stop`, `bash-gate`, `tool-count` and `content-gate` exit at once,
+and so does `prompt` unless `PELLICLE_ALL_PROJECTS=1` is set, when it asks
+Claude to create the file. `values inject` runs everywhere except the
+directories it is told to skip.
 
 ## Configuration
 

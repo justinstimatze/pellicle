@@ -5,6 +5,39 @@ Versions come from `git describe --tags` (see `Makefile`).
 
 ## [Unreleased]
 
+### Fixed
+
+- No command waits forever on stdin: hooks and `values inject` give up after
+  about 2 seconds, `values set` and `status render` after about 5.
+- `pellicle status render` with no arguments renders `status-input.json` to
+  `status.txt` whether or not stdin is a terminal; it reads stdin only for `-`
+  or when there is no file. It used to hang in a non-terminal shell.
+- The end-of-turn git facts no longer count pellicle's own files
+  (`status-input.json`, `status.txt`, the tally and temp files) as uncommitted
+  work, and git runs with `core.fsmonitor=false`.
+- `pellicle values set` keeps fields it does not know, on the file and on each
+  value, instead of dropping them.
+- A values file that cannot be read now shows as a line at session start, not
+  only on stderr.
+- The README `.gitignore` list covers every file pellicle can create in a
+  project, and the lock files are documented.
+- The README no longer says every hook but `values inject` exits at once
+  (`prompt` does not with `PELLICLE_ALL_PROJECTS=1`); `SECURITY.md` covers the
+  plugin's capture, git in the project directory and the missing Windows lock.
+
+### Changed
+
+- `pellicle install` prints "Added 6 hooks to <path> (0 were already there)."
+  followed by what to do next.
+- `values set` refuses to run at a terminal with no input instead of waiting.
+
+### Added
+
+- `pellicle values set` keeps the file it replaces as `values.json.bak`, and
+  `pellicle values restore` puts it back.
+- `pellicle doctor` warns, and `values inject` adds a line to the session,
+  when the values file was changed outside `pellicle values set`.
+
 ## [0.1.2] - 2026-12-16
 
 ### Fixed
