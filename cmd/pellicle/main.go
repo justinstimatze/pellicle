@@ -5,6 +5,7 @@
 //	                         prints the values as additionalContext
 //	pellicle values list     prints the values; --json for other tools
 //	pellicle values set      applies a JSON change from stdin under a lock
+//	pellicle values restore  puts values.json.bak back as the values file
 //	pellicle status render   renders status.txt from status-input.json
 //	pellicle status lint     checks status-input.json field lengths
 //	pellicle hook NAME       a Claude Code hook: stop, prompt, bash-gate,
@@ -36,6 +37,7 @@ import (
 	"github.com/justinstimatze/pellicle/internal/install"
 	"github.com/justinstimatze/pellicle/internal/lint"
 	"github.com/justinstimatze/pellicle/internal/render"
+	in "github.com/justinstimatze/pellicle/internal/stdin"
 	"github.com/justinstimatze/pellicle/internal/values"
 )
 
@@ -57,6 +59,7 @@ func buildVersion() string {
 var usage = `usage: pellicle values inject         SessionStart hook: inject the values list
        pellicle values list [--json]  print the values
        pellicle values set            apply a JSON change from stdin
+       pellicle values restore        put values.json.bak back as the values file
        pellicle status render [-out FILE] [-init] [FILE]
        pellicle status lint [-path FILE]
        pellicle hook ` + strings.Join(hook.Names, "|") + `
@@ -69,20 +72,18 @@ var usage = `usage: pellicle values inject         SessionStart hook: inject the
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, time.Now())) }
 
-func run(args []string, stdin io.Reader, stdout, stderr io.Writer, now time.Time) int {
+func run(args []string, stdinR io.Reader, stdout, stderr io.Writer, now time.Time) int {
 	switch {
 	case len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help"):
 		_, _ = fmt.Fprint(stdout, usage)
 	case len(args) == 1 && (args[0] == "--version" || args[0] == "-v"):
 		_, _ = fmt.Fprintln(stdout, buildVersion())
 	case len(args) == 2 && args[0] == "values" && args[1] == "inject":
-		if f, ok := stdin.(*os.File); ok {
+		if in.IsTerminal(stdinR) {
 			// Run by hand at a terminal there is no hook input to wait for.
-			if fi, err := f.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
-				stdin = strings.NewReader("")
-			}
+			stdinR = strings.NewReader("")
 		}
-		if err := inject(stdin, stdout, values.Path(), os.Getenv("PELLICLE_VALUES_SKIP"), now); err != nil {
+		if err := inject(stdinR, stdout, values.Path(), os.Getenv("PELLICLE_VALUES_SKIP"), now); err != nil {
 			// A SessionStart hook must never block a session: report and exit 0.
 			_, _ = fmt.Fprintln(stderr, "pellicle:", err)
 		}
@@ -112,8 +113,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, now time.Time
 		// "add":{...},"edit":[{name,rename,rule,over,unless}],"remove":[names]}),
 		// applies it under a lock, prints what it did and the list after it.
 		var c values.Change
-		if err := json.NewDecoder(stdin).Decode(&c); err != nil {
-			_, _ = fmt.Fprintln(stderr, "pellicle: change must be JSON:", err)
+		if in.IsTerminal(stdinR) {
+			_, _ = fmt.Fprintln(stderr, "pellicle: values set reads a JSON change on stdin; pipe one in (see the README)")
+			return 2
+		}
+		if err := in.Decode(stdinR, in.User, &c); err != nil {
+			_, _ = fmt.Fprintln(stderr, "pellicle: change must be JSON on stdin:", err)
 			return 2
 		}
 		r, err := values.Update(values.Path(), c)
@@ -129,18 +134,22 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, now time.Time
 			_, _ = fmt.Fprintln(stderr, "pellicle: nothing changed; not applied:", strings.Join(r.Missed, ", "))
 			return 1
 		}
+	case len(args) == 2 && args[0] == "values" && args[1] == "restore":
+		if err := values.Restore(values.Path()); err != nil {
+			_, _ = fmt.Fprintln(stderr, "pellicle:", err)
+			return 1
+		}
+		_, _ = fmt.Fprintf(stdout, "restored %s from %s (the file it replaced is now %s)\n", values.Path(), values.Path()+values.BackupSuffix, values.Path()+values.BackupSuffix)
 	case len(args) >= 2 && args[0] == "status" && args[1] == "render":
-		return render.Main(args[2:], stdin, stdout, stderr)
+		return render.Main(args[2:], stdinR, stdout, stderr)
 	case len(args) >= 2 && args[0] == "status" && args[1] == "lint":
 		return lint.Main(args[2:], stdout, stderr)
 	case len(args) == 2 && args[0] == "hook":
 		// A hook never fails and never waits on a terminal.
-		if f, ok := stdin.(*os.File); ok {
-			if fi, err := f.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
-				stdin = strings.NewReader("")
-			}
+		if in.IsTerminal(stdinR) {
+			stdinR = strings.NewReader("")
 		}
-		if !hook.Run(args[1], stdin, stdout) {
+		if !hook.Run(args[1], stdinR, stdout) {
 			_, _ = fmt.Fprintf(stderr, "pellicle: no hook named %q (%s)\n", args[1], strings.Join(hook.Names, ", "))
 			_, _ = fmt.Fprint(stderr, usage)
 			return 1 // not 2: a hook exiting 2 blocks the tool call
@@ -159,11 +168,9 @@ type hookInput struct {
 	SessionID string `json:"session_id"`
 }
 
-func inject(in io.Reader, out io.Writer, path, skip string, now time.Time) error {
+func inject(r io.Reader, out io.Writer, path, skip string, now time.Time) error {
 	var h hookInput
-	if b, err := io.ReadAll(in); err == nil && len(b) > 0 {
-		_ = json.Unmarshal(b, &h)
-	}
+	_ = in.Decode(r, in.Hook, &h) // no input, or none in time: no cwd or session id
 	dir := filepath.Dir(path)
 	if _, err := os.Stat(filepath.Join(dir, "off")); err == nil {
 		return nil
@@ -173,9 +180,17 @@ func inject(in io.Reader, out io.Writer, path, skip string, now time.Time) error
 			return nil
 		}
 	}
-	items, err := values.Load(path)
-	if err != nil || len(items) == 0 {
+	items, outside, err := values.Check(path)
+	if err != nil {
+		// Say so in the session, not only on stderr, and still exit 0.
+		note := "pellicle: values file unreadable: " + err.Error() + "; restore from values.json.bak (run `pellicle values restore`)"
+		if e := emitContext(out, note); e != nil {
+			return e
+		}
 		return err
+	}
+	if len(items) == 0 {
+		return nil
 	}
 	logPath := filepath.Join(dir, "injected.jsonl")
 	trimLog(logPath, maxLogBytes)
@@ -184,10 +199,18 @@ func inject(in io.Reader, out io.Writer, path, skip string, now time.Time) error
 		_, _ = f.Write(append(line, '\n'))
 		_ = f.Close()
 	}
+	text := values.Inject(items)
+	if outside {
+		text += "\npellicle: " + values.OutsideNote + " (a hand edit or another tool); the list above is what is on disk now."
+	}
+	return emitContext(out, text)
+}
+
+func emitContext(out io.Writer, text string) error {
 	return json.NewEncoder(out).Encode(map[string]any{
 		"hookSpecificOutput": map[string]string{
 			"hookEventName":     "SessionStart",
-			"additionalContext": values.Inject(items),
+			"additionalContext": text,
 		},
 	})
 }
@@ -303,9 +326,22 @@ func settingsCmd(name string, args []string, stdout, stderr io.Writer, now time.
 		verb = "would add"
 	}
 	report(stdout, verb, got)
-	_, _ = fmt.Fprintf(stdout, "%s %d, %d of %d were already in %s\n", verb, len(got), len(want)-len(got), len(want), *settings)
+	if *dry {
+		_, _ = fmt.Fprintf(stdout, "Would add %d hooks to %s (%d are already there).\n", len(got), *settings, len(want)-len(got))
+		return 0
+	}
+	_, _ = fmt.Fprintf(stdout, "Added %d hooks to %s (%d were already there).\n", len(got), *settings, len(want)-len(got))
+	_, _ = fmt.Fprint(stdout, nextSteps)
 	return 0
 }
+
+const nextSteps = `
+Next:
+  1. Start a new Claude Code session: hooks and values load at session start.
+  2. Opt a project in with ` + "`pellicle status render -init`" + ` in its directory,
+     or set PELLICLE_ALL_PROJECTS=1 to run the status report in every project.
+  3. Create a first value with ` + "`pellicle values set`" + ` (the README has an example).
+`
 
 func report(stdout io.Writer, verb string, hooks []install.Hook) {
 	for _, h := range hooks {
@@ -345,11 +381,14 @@ func doctor(settings string, want []install.Hook, stdout, stderr io.Writer) int 
 			_, _ = fmt.Fprintf(stdout, "MISSING  %-20s %s: run `pellicle install`\n", s.Hook.Name, label)
 		}
 	}
-	if items, err := values.Load(values.Path()); err != nil {
+	if items, outside, err := values.Check(values.Path()); err != nil {
 		bad = true
-		_, _ = fmt.Fprintf(stdout, "BROKEN   values file %s: %v\n", values.Path(), err)
+		_, _ = fmt.Fprintf(stdout, "BROKEN   values file %s: %v (restore with `pellicle values restore`)\n", values.Path(), err)
 	} else {
 		_, _ = fmt.Fprintf(stdout, "ok       values file %s: %d values\n", values.Path(), len(items))
+		if outside {
+			_, _ = fmt.Fprintf(stdout, "WARNING  %s (hand edits are fine; `pellicle values set` rewrites its set id)\n", values.OutsideNote)
+		}
 	}
 	if bad {
 		return 1

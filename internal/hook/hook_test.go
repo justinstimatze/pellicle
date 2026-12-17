@@ -2,6 +2,7 @@ package hook
 
 import (
 	"encoding/json"
+	"github.com/justinstimatze/pellicle/internal/stdin"
 	"github.com/justinstimatze/pellicle/internal/values"
 	"os"
 	"os/exec"
@@ -315,9 +316,12 @@ func TestStopFallbackInGitRepoShowsLastCommit(t *testing.T) {
 			t.Skip("git unavailable:", err)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(dir, "work.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	got := run(t, "stop", `{}`)
 	for _, w := range []string{"main, 1 uncommitted", "last commit: first thing (", "ago)"} {
-		// status-input.json itself is the one untracked file.
+		// work.txt counts; pellicle's own status-input.json and status.txt do not.
 		if !strings.Contains(got, w) {
 			t.Errorf("missing %q in %q", w, got)
 		}
@@ -380,6 +384,11 @@ func execGit(dir string, args ...string) *exec.Cmd {
 func TestToolCountParallelHooksLoseNoIncrement(t *testing.T) {
 	dir := project(t, `{"context":["x"]}`)
 	const n = 40
+	// A loaded host can hold the lock past the production wait; this test is
+	// about lost increments, not the timeout.
+	old := countLockWait
+	countLockWait = time.Minute
+	defer func() { countLockWait = old }()
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
 		wg.Add(1)
@@ -460,5 +469,79 @@ func TestAllProjectsSwitch(t *testing.T) {
 	t.Setenv("PELLICLE_ALL_PROJECTS", "")
 	if got := run(t, "stop", `{}`); !strings.Contains(got, "fact") {
 		t.Errorf("switch off, stop printed %q", got)
+	}
+}
+
+func TestStdinHooksGiveUpOnAPipeThatNeverCloses(t *testing.T) {
+	project(t, `{"context":["x"]}`)
+	old := stdin.Hook
+	stdin.Hook = 100 * time.Millisecond
+	defer func() { stdin.Hook = old }()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	for _, name := range []string{"bash-gate", "content-gate"} {
+		done := make(chan string, 1)
+		go func() {
+			var out strings.Builder
+			Run(name, r, &out)
+			done <- out.String()
+		}()
+		select {
+		case got := <-done:
+			if got != "" {
+				t.Errorf("%s printed %q", name, got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Errorf("%s hung", name)
+		}
+	}
+}
+
+func TestGitSummaryIgnoresOwnFilesAndDisablesFsmonitor(t *testing.T) {
+	dir := project(t, `{}`)
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"}} {
+		if err := execGit(dir, args...).Run(); err != nil {
+			t.Skip("git unavailable:", err)
+		}
+	}
+	for _, f := range []string{statusFileName, countFileName, countFileName + ".lock", countFileName + ".123", statusInputName + ".tmp9", statusFileName + ".tmp9"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line := func() string { return gitSummary(dir, time.Unix(0, 0)).Context[0] }
+	if got := line(); !strings.HasPrefix(got, "main, 0 uncommitted") {
+		t.Errorf("own files counted: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "real.go"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := line(); !strings.HasPrefix(got, "main, 1 uncommitted") {
+		t.Errorf("project file not counted: %q", got)
+	}
+	// Every git call runs with the file-system monitor off.
+	bin := t.TempDir()
+	log := filepath.Join(bin, "args")
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	line()
+	b, _ := os.ReadFile(log)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) < 3 {
+		t.Fatalf("git calls: %q", b)
+	}
+	for _, l := range lines {
+		if !strings.HasPrefix(l, "-c core.fsmonitor=false ") {
+			t.Errorf("git called without fsmonitor off: %q", l)
+		}
 	}
 }

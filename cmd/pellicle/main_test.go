@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/justinstimatze/pellicle/internal/stdin"
 	"github.com/justinstimatze/pellicle/internal/values"
 )
 
@@ -104,8 +105,18 @@ func TestInjectNeverFailsOnABrokenFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
-	if code := run([]string{"values", "inject"}, strings.NewReader(`{"cwd":"/x"}`), &out, &errb, time.Now()); code != 0 || out.Len() != 0 || errb.Len() == 0 {
+	if code := run([]string{"values", "inject"}, strings.NewReader(`{"cwd":"/x"}`), &out, &errb, time.Now()); code != 0 || errb.Len() == 0 {
 		t.Fatalf("code %d out %q err %q", code, out.String(), errb.String())
+	}
+	var m struct {
+		H struct {
+			Event string `json:"hookEventName"`
+			Ctx   string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &m); err != nil || m.H.Event != "SessionStart" ||
+		!strings.Contains(m.H.Ctx, "pellicle: values file unreadable: ") || !strings.Contains(m.H.Ctx, "restore from values.json.bak") {
+		t.Fatalf("no visible context for an unreadable file: %q (%v)", out.String(), err)
 	}
 }
 
@@ -118,7 +129,7 @@ func TestInstallDoctorUninstall(t *testing.T) {
 		code := run(append(args, "--settings", settings), nil, &out, &errb, time.Now())
 		return code, out.String() + errb.String()
 	}
-	if code, out := do("install", "--dry-run"); code != 0 || strings.Count(out, "would add") != 7 {
+	if code, out := do("install", "--dry-run"); code != 0 || strings.Count(out, "would add") != 6 || !strings.Contains(out, "Would add 6 hooks to") {
 		t.Fatalf("dry run %d: %s", code, out)
 	}
 	if _, err := os.Stat(settings); err == nil {
@@ -127,10 +138,10 @@ func TestInstallDoctorUninstall(t *testing.T) {
 	if code, out := do("doctor"); code != 1 || strings.Count(out, "MISSING") != 6 {
 		t.Fatalf("doctor before install %d: %s", code, out)
 	}
-	if code, out := do("install"); code != 0 || strings.Count(out, "added") != 7 || strings.Contains(out, "2>/dev/null") {
+	if code, out := do("install"); code != 0 || strings.Count(out, "added") != 6 || !strings.Contains(out, "Added 6 hooks to "+settings+" (0 were already there).") || !strings.Contains(out, "Next:") || !strings.Contains(out, "pellicle status render -init") || !strings.Contains(out, "PELLICLE_ALL_PROJECTS=1") || !strings.Contains(out, "pellicle values set") || strings.Contains(out, "2>/dev/null") {
 		t.Fatalf("install %d: %s", code, out)
 	}
-	if code, out := do("install"); code != 0 || !strings.Contains(out, "added 0, 6 of 6 were already in") {
+	if code, out := do("install"); code != 0 || !strings.Contains(out, "Added 0 hooks to "+settings+" (6 were already there).") {
 		t.Fatalf("second install %d: %s", code, out)
 	}
 	if code, out := do("doctor"); code != 0 || strings.Count(out, "wired\n") != 6 {
@@ -260,5 +271,90 @@ func TestHelpAndUnknownCommandPrintFullUsage(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"frobnicate"}, nil, &out, &errb, time.Now()); code != 2 || errb.String() != usage {
 		t.Fatalf("unknown command: exit %d, stderr %q", code, errb.String())
+	}
+}
+
+func TestInjectSaysWhenFileWasChangedOutside(t *testing.T) {
+	p := setup(t) // written by hand: no set_id
+	if got := injectFor(t, p, "", "/x"); !strings.Contains(got, values.OutsideNote) {
+		t.Fatalf("no outside-writer line: %s", got)
+	}
+	t.Setenv("PELLICLE_VALUES", p)
+	var out, errb bytes.Buffer
+	if code := run([]string{"values", "set"}, strings.NewReader(`{"add":{"name":"B","weight":2,"rule":"b."}}`), &out, &errb, time.Now()); code != 0 {
+		t.Fatal(errb.String())
+	}
+	if got := injectFor(t, p, "", "/x"); strings.Contains(got, values.OutsideNote) {
+		t.Fatalf("line present after values set: %s", got)
+	}
+	out.Reset()
+	run([]string{"doctor", "--settings", filepath.Join(t.TempDir(), "s.json")}, nil, &out, &errb, time.Now())
+	if strings.Contains(out.String(), "WARNING") {
+		t.Fatalf("doctor warns on a clean file: %s", out.String())
+	}
+	b, _ := os.ReadFile(p)
+	if err := os.WriteFile(p, []byte(strings.Replace(string(b), `"weight": 2`, `"weight": 5`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	run([]string{"doctor", "--settings", filepath.Join(t.TempDir(), "s.json")}, nil, &out, &errb, time.Now())
+	if !strings.Contains(out.String(), "WARNING  "+values.OutsideNote) {
+		t.Fatalf("doctor missed the outside write: %s", out.String())
+	}
+}
+
+func TestValuesRestoreCommand(t *testing.T) {
+	p := setup(t)
+	t.Setenv("PELLICLE_VALUES", p)
+	orig, _ := os.ReadFile(p)
+	var out, errb bytes.Buffer
+	if code := run([]string{"values", "restore"}, nil, &out, &errb, time.Now()); code != 1 {
+		t.Fatal("restore without a backup exited 0")
+	}
+	run([]string{"values", "set"}, strings.NewReader(`{"remove":["A"]}`), &out, &errb, time.Now())
+	if code := run([]string{"values", "restore"}, nil, &out, &errb, time.Now()); code != 0 {
+		t.Fatal(errb.String())
+	}
+	if b, _ := os.ReadFile(p); string(b) != string(orig) {
+		t.Fatalf("not restored: %s", b)
+	}
+}
+
+// openPipe returns a pipe whose write end is never closed during the test.
+func openPipe(t *testing.T) *os.File {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	return r
+}
+
+func TestNoCommandHangsOnAPipeThatNeverCloses(t *testing.T) {
+	oldH, oldU := stdin.Hook, stdin.User
+	stdin.Hook, stdin.User = 150*time.Millisecond, 150*time.Millisecond
+	defer func() { stdin.Hook, stdin.User = oldH, oldU }()
+	p := setup(t)
+	t.Setenv("PELLICLE_VALUES", p)
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("status-input.json", []byte(`{"context":["c"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"values", "inject"}, {"values", "set"}, {"hook", "bash-gate"}, {"hook", "content-gate"}, {"status", "render", "-"}} {
+		done := make(chan int, 1)
+		pipe := openPipe(t)
+		go func() {
+			var out, errb bytes.Buffer
+			done <- run(args, pipe, &out, &errb, time.Now())
+		}()
+		select {
+		case code := <-done:
+			if args[1] == "set" && code != 2 || args[0] == "hook" && code != 0 || args[1] == "inject" && code != 0 {
+				t.Errorf("%v: exit %d", args, code)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%v hung", args)
+		}
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/justinstimatze/pellicle/internal/lint"
 	"github.com/justinstimatze/pellicle/internal/render"
 	"github.com/justinstimatze/pellicle/internal/statusdata"
+	"github.com/justinstimatze/pellicle/internal/stdin"
 	"github.com/justinstimatze/pellicle/internal/values"
 )
 
@@ -31,8 +32,11 @@ const (
 	statusInputName = "status-input.json"
 	statusFileName  = "status.txt"
 	countFileName   = ".pellicle-tool-count.json"
-	countLockWait   = time.Second
 )
+
+// countLockWait is how long tool-count waits for the tally lock before
+// skipping its increment.
+var countLockWait = time.Second
 
 // Run runs the named hook in the working directory and reports whether the
 // name is known. It never returns an error and never panics.
@@ -138,7 +142,7 @@ func stop(_ io.Reader, out io.Writer, cwd string) error {
 	if err != nil {
 		return err
 	}
-	render.Main([]string{"-out", status}, bytes.NewReader(b), io.Discard, io.Discard)
+	render.Main([]string{"-out", status, "-"}, bytes.NewReader(b), io.Discard, io.Discard)
 	return emitStatus(out, status, reason)
 }
 
@@ -191,7 +195,7 @@ func gitSummary(cwd string, now time.Time) statusdata.StatusData {
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
 	git := func(args ...string) (string, bool) {
-		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", cwd}, args...)...)
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-C", cwd}, args...)...)
 		// A git child that outlives the kill must not keep the pipe open.
 		cmd.WaitDelay = 200 * time.Millisecond
 		b, err := cmd.Output()
@@ -205,8 +209,11 @@ func gitSummary(cwd string, now time.Time) statusdata.StatusData {
 		branch = "no-git"
 	}
 	changed := 0
-	if porcelain, _ := git("status", "--porcelain"); porcelain != "" {
-		changed = len(strings.Split(porcelain, "\n"))
+	porcelain, _ := git("status", "--porcelain")
+	for _, l := range strings.Split(porcelain, "\n") {
+		if l != "" && !ownFile(l) {
+			changed++
+		}
 	}
 	line := fmt.Sprintf("%s, %d uncommitted, %s", branch, changed, now.Format("15:04:05"))
 	subject, _ := git("log", "-1", "--format=%s")
@@ -219,6 +226,26 @@ func gitSummary(cwd string, now time.Time) statusdata.StatusData {
 		ctxLines = append(ctxLines, fmt.Sprintf("last commit: %s (%s)", subject, age))
 	}
 	return statusdata.StatusData{Context: ctxLines}
+}
+
+// ownFile reports whether a `git status --porcelain` line is one of
+// pellicle's own files, which are not the project's uncommitted work.
+func ownFile(line string) bool {
+	if len(line) < 4 {
+		return false
+	}
+	path := line[3:]
+	if i := strings.LastIndex(path, " -> "); i >= 0 {
+		path = path[i+4:]
+	}
+	path = strings.Trim(path, `"`)
+	base := filepath.Base(path)
+	for _, own := range []string{statusInputName, statusFileName, countFileName} {
+		if base == own || strings.HasPrefix(base, own+".") {
+			return true
+		}
+	}
+	return false
 }
 
 // prompt is the UserPromptSubmit hook: it nudges Claude to refresh
@@ -269,7 +296,7 @@ func bashGate(in io.Reader, out io.Writer, cwd string) error {
 			Command string `json:"command"`
 		} `json:"tool_input"`
 	}
-	if json.NewDecoder(in).Decode(&call) != nil || call.ToolInput.Command == "" {
+	if stdin.Decode(in, stdin.Hook, &call) != nil || call.ToolInput.Command == "" {
 		return nil
 	}
 	b, err := os.ReadFile(input)
@@ -409,7 +436,7 @@ func contentGate(in io.Reader, out io.Writer, cwd string) error {
 			FilePath string `json:"file_path"`
 		} `json:"tool_input"`
 	}
-	if json.NewDecoder(in).Decode(&call) != nil || call.ToolInput.FilePath != input {
+	if stdin.Decode(in, stdin.Hook, &call) != nil || call.ToolInput.FilePath != input {
 		return nil
 	}
 	d, err := lint.Load(input)

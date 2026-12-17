@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/justinstimatze/pellicle/internal/statusdata"
+	stdinpkg "github.com/justinstimatze/pellicle/internal/stdin"
 )
 
 func TestTruncateWords(t *testing.T) {
@@ -851,5 +853,54 @@ func TestRenderLegacyInputWithRemovedKeys(t *testing.T) {
 		if strings.Contains(out, gone) {
 			t.Errorf("render still shows removed content %q:\n%s", gone, out)
 		}
+	}
+}
+
+func TestRenderNoArgsUsesFileEvenWithAPipeThatNeverCloses(t *testing.T) {
+	t.Chdir(t.TempDir())
+	_ = os.WriteFile("status-input.json", []byte(`{"context":["from the file"]}`), 0o644)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	done := make(chan int, 1)
+	go func() { done <- Main(nil, r, io.Discard, io.Discard) }()
+	select {
+	case code := <-done:
+		if st, _ := os.ReadFile("status.txt"); code != 0 || !strings.Contains(string(st), "from the file") {
+			t.Fatalf("exit %d, status.txt %q", code, st)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("render waited on stdin although status-input.json exists")
+	}
+}
+
+func TestRenderStdinOnlyWhenAskedOrNoFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var out strings.Builder
+	if code := Main(nil, strings.NewReader(`{"context":["piped"]}`), &out, io.Discard); code != 0 || !strings.Contains(out.String(), "piped") {
+		t.Fatalf("no file, piped: exit %d %q", code, out.String())
+	}
+	_ = os.WriteFile("status-input.json", []byte(`{"context":["file"]}`), 0o644)
+	out.Reset()
+	if code := Main([]string{"-"}, strings.NewReader(`{"context":["piped"]}`), &out, io.Discard); code != 0 || !strings.Contains(out.String(), "piped") {
+		t.Fatalf("-: exit %d %q", code, out.String())
+	}
+}
+
+func TestRenderStdinGivesUpOnAPipeThatNeverCloses(t *testing.T) {
+	t.Chdir(t.TempDir())
+	old := stdinpkg.User
+	stdinpkg.User = 100 * time.Millisecond
+	defer func() { stdinpkg.User = old }()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	var errb strings.Builder
+	if code := Main([]string{"-"}, r, io.Discard, &errb); code != 1 || !strings.Contains(errb.String(), "read stdin: no input before the deadline") {
+		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 }

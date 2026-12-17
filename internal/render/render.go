@@ -19,6 +19,7 @@ import (
 
 	"github.com/justinstimatze/pellicle/internal/lint"
 	"github.com/justinstimatze/pellicle/internal/statusdata"
+	stdinpkg "github.com/justinstimatze/pellicle/internal/stdin"
 )
 
 const (
@@ -517,18 +518,28 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var err error
 	var inputPath string
 	outPath := *out
-	if rest := fs.Args(); len(rest) > 0 {
+	// A file argument, else status-input.json in the working directory, else
+	// stdin; "-" forces stdin. Stdin is read with a deadline and never from a
+	// terminal.
+	const defaultInput = "status-input.json"
+	rest := fs.Args()
+	switch {
+	case len(rest) > 0 && rest[0] != "-":
 		inputPath = rest[0]
 		raw, err = os.ReadFile(inputPath)
-	} else if isTerminal(stdin) {
-		// Run by hand with nothing piped in: the obvious command works.
-		inputPath = "status-input.json"
+	case len(rest) == 0 && fileExists(defaultInput):
+		inputPath = defaultInput
 		if outPath == "" {
 			outPath = "status.txt"
 		}
 		raw, err = os.ReadFile(inputPath)
-	} else {
-		raw, err = io.ReadAll(stdin)
+	case stdin == nil || isTerminal(stdin):
+		return fail("no %s here and nothing piped in; run `pellicle status render -init` to create one", defaultInput)
+	default:
+		raw, err = stdinpkg.ReadAll(stdin, stdinpkg.User)
+		if err != nil {
+			return fail("read stdin: %v", err)
+		}
 	}
 	if err != nil {
 		return fail("read input: %v", err)
@@ -601,6 +612,11 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // isTerminal reports whether r is a terminal (or other character device)
 // rather than a pipe or file.
+func fileExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir()
+}
+
 func isTerminal(r io.Reader) bool {
 	f, ok := r.(*os.File)
 	if !ok {
