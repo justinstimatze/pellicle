@@ -67,26 +67,48 @@ func valid(items []Item) []Item {
 
 // loadAll reads every entry as written, valid or not.
 func loadAll(path string) ([]Item, error) {
+	items, _, err := read(path)
+	return items, err
+}
+
+func read(path string) ([]Item, map[string]json.RawMessage, error) {
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var items []Item
-	if t := strings.TrimSpace(string(b)); strings.HasPrefix(t, "[") {
-		err = json.Unmarshal(b, &items)
-	} else {
-		var f File
-		err = json.Unmarshal(b, &f)
-		items = f.Items
-	}
+	items, top, _, err := parseRaw(b)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return items, nil
+	return items, top, nil
 }
+
+// Check is Load that also says whether the file was changed outside
+// `pellicle values set`: it holds values and its stored set_id is missing or
+// differs from the one recomputed from them. Hand edits stay allowed; this
+// only lets a reader say so.
+func Check(path string) (items []Item, outside bool, err error) {
+	all, top, err := read(path)
+	if err != nil {
+		return nil, false, err
+	}
+	items = valid(all)
+	var stored string
+	if r, ok := top["set_id"]; ok {
+		_ = json.Unmarshal(r, &stored)
+	}
+	if len(items) == 0 && stored == "" {
+		return items, false, nil
+	}
+	return items, stored != SetID(items), nil
+}
+
+// OutsideNote is the line injected, and printed by doctor, for a values file
+// that was not last written by `pellicle values set`.
+const OutsideNote = "values.json was changed outside pellicle values set"
 
 // Preamble introduces the list to the model. Each sentence is a rule an
 // agent can act on; the delegation part is a fixed protocol so that briefs
