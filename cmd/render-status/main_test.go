@@ -12,167 +12,6 @@ import (
 	"github.com/justinstimatze/pellicle/internal/statusdata"
 )
 
-func TestProvisionalRatio(t *testing.T) {
-	if _, ok := provisionalRatio(nil); ok {
-		t.Error("empty Contributions: want ok=false")
-	}
-	cs := []statusdata.Contribution{
-		{Durability: "provisional"},
-		{Durability: "provisional"},
-		{Durability: "durable"},
-		{Durability: "durable"},
-	}
-	ratio, ok := provisionalRatio(cs)
-	if !ok {
-		t.Fatal("want ok=true")
-	}
-	if want := 0.5; ratio < want-1e-9 || ratio > want+1e-9 {
-		t.Errorf("ratio=%v, want %v (2 of 4 provisional)", ratio, want)
-	}
-}
-
-func TestSparklineFlatSeries(t *testing.T) {
-	out := sparkline([]float64{0.5, 0.5, 0.5, 0.5, 0.5, 0.5})
-	// A flat series must not divide by zero and must use the mid-height
-	// block for every point.
-	mid := sparkBlocks[len(sparkBlocks)/2]
-	count := strings.Count(out, string(mid))
-	if count != 6 {
-		t.Errorf("flat series: got %d mid-height blocks, want 6 (output: %q)", count, out)
-	}
-}
-
-func TestSparklineRange(t *testing.T) {
-	out := sparkline([]float64{0.0, 0.5, 1.0})
-	// Lowest and highest points should map to the first and last block.
-	runes := []rune(out)
-	if runes[0] != sparkBlocks[0] {
-		t.Errorf("min value: got block %q, want %q", runes[0], sparkBlocks[0])
-	}
-	if runes[len(runes)-1] != sparkBlocks[len(sparkBlocks)-1] {
-		t.Errorf("max value: got block %q, want %q", runes[len(runes)-1], sparkBlocks[len(sparkBlocks)-1])
-	}
-}
-
-func TestHistoryPath(t *testing.T) {
-	got := historyPath("/a/b/status.txt")
-	want := "/a/b/status-history.jsonl"
-	if got != want {
-		t.Errorf("historyPath = %q, want %q", got, want)
-	}
-}
-
-func fp(v float64) *float64 { return &v }
-func ip(v int) *int         { return &v }
-
-func TestAppendReadHistoryRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "status-history.jsonl")
-
-	if pts, err := readHistory(path); err != nil || pts != nil {
-		t.Fatalf("readHistory on missing file: pts=%v err=%v, want nil, nil", pts, err)
-	}
-
-	for _, r := range []float64{0.1, 0.5, 0.9} {
-		if err := appendHistory(path, fp(r), nil); err != nil {
-			t.Fatalf("appendHistory: %v", err)
-		}
-	}
-	pts, err := readHistory(path)
-	if err != nil {
-		t.Fatalf("readHistory: %v", err)
-	}
-	got := ratioSeries(pts)
-	want := []float64{0.1, 0.5, 0.9}
-	if len(got) != len(want) {
-		t.Fatalf("got %d points, want %d", len(got), len(want))
-	}
-	for i, w := range want {
-		if got[i] < w-1e-9 || got[i] > w+1e-9 {
-			t.Errorf("point %d = %v, want %v", i, got[i], w)
-		}
-	}
-}
-
-func TestAppendHistorySkipsAPointWithNeitherMetric(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "status-history.jsonl")
-	if err := appendHistory(path, nil, nil); err != nil {
-		t.Fatalf("appendHistory: %v", err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Error("a point with neither ratio nor calls should not create the file at all")
-	}
-}
-
-func TestAppendHistoryRecordsRatioAndCallsIndependently(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "status-history.jsonl")
-	// A real render can have Contributions but no live tally, calls but no
-	// Contributions, or both -- three points here cover all three, and
-	// each series should only pick up the points that actually set it.
-	if err := appendHistory(path, fp(0.2), nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := appendHistory(path, nil, ip(5)); err != nil {
-		t.Fatal(err)
-	}
-	if err := appendHistory(path, fp(0.4), ip(9)); err != nil {
-		t.Fatal(err)
-	}
-	pts, err := readHistory(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := ratioSeries(pts), []float64{0.2, 0.4}; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Errorf("ratioSeries = %v, want %v", got, want)
-	}
-	if got, want := callsSeries(pts), []float64{5, 9}; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Errorf("callsSeries = %v, want %v", got, want)
-	}
-}
-
-func TestReadHistoryCapsAtMaxSparkPoints(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "status-history.jsonl")
-	for i := 0; i < maxSparkPoints+10; i++ {
-		if err := appendHistory(path, fp(float64(i)), nil); err != nil {
-			t.Fatalf("appendHistory: %v", err)
-		}
-	}
-	pts, err := readHistory(path)
-	if err != nil {
-		t.Fatalf("readHistory: %v", err)
-	}
-	got := ratioSeries(pts)
-	if len(got) != maxSparkPoints {
-		t.Fatalf("got %d points, want %d (cap)", len(got), maxSparkPoints)
-	}
-	// Oldest-first, newest kept: the last point should be the last appended.
-	if want := float64(maxSparkPoints + 9); got[len(got)-1] != want {
-		t.Errorf("newest point = %v, want %v (oldest should be dropped, not newest)", got[len(got)-1], want)
-	}
-}
-
-func TestReadHistorySkipsMalformedLines(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "status-history.jsonl")
-	content := `{"time":1,"ratio":0.1}
-not json
-{"time":2,"ratio":0.2}
-`
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	pts, err := readHistory(path)
-	if err != nil {
-		t.Fatalf("readHistory: %v", err)
-	}
-	if len(pts) != 2 {
-		t.Fatalf("got %d points, want 2 (malformed line skipped)", len(pts))
-	}
-}
-
 func TestTruncateWords(t *testing.T) {
 	short := "three word phrase"
 	if got := truncateWords(short, 10); got != short {
@@ -193,7 +32,7 @@ func TestRenderTruncatesLongContextLine(t *testing.T) {
 		words = append(words, fmt.Sprintf("word%d", i))
 	}
 	long := strings.Join(words, " ")
-	out, err := render(statusdata.StatusData{Context: []string{long}}, trendSeries{}, "")
+	out, err := render(statusdata.StatusData{Context: []string{long}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +46,7 @@ func TestRenderTruncatesLongContextLine(t *testing.T) {
 }
 
 func TestRenderDiagnosticSilentWhenNothingOverBudget(t *testing.T) {
-	out, err := render(statusdata.StatusData{Context: []string{"a short settled fact"}}, trendSeries{}, "")
+	out, err := render(statusdata.StatusData{Context: []string{"a short settled fact"}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +62,7 @@ func TestRenderDiagnosticCountsFieldsAboutToBeTruncated(t *testing.T) {
 	}
 	long := strings.Join(words, " ")
 	d := statusdata.StatusData{Context: []string{long}, Consequences: []statusdata.Consequence{{Next: long, LeadsTo: "x"}}}
-	out, err := render(d, trendSeries{}, "")
+	out, err := render(d, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,86 +71,12 @@ func TestRenderDiagnosticCountsFieldsAboutToBeTruncated(t *testing.T) {
 	}
 }
 
-func TestRenderShowsDriversAndConstraints(t *testing.T) {
-	d := statusdata.StatusData{
-		Drivers:     []string{"ship by EOD"},
-		Constraints: []string{"can't use this library, its license blocks us"},
-		Context:     []string{"x"},
-	}
-	out, err := render(d, trendSeries{}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "- ↑ ") || !strings.Contains(out, "ship by EOD") {
-		t.Error("drivers line missing from output")
-	}
-	if !strings.Contains(out, "- ↓ ") || !strings.Contains(out, "can't use this library") {
-		t.Error("constraints line missing from output")
-	}
-}
-
-func TestRenderOmitsDriversAndConstraintsWhenAbsent(t *testing.T) {
-	out, err := render(statusdata.StatusData{Context: []string{"x"}}, trendSeries{}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out, "- ↑ ") || strings.Contains(out, "- ↓ ") {
-		t.Error("no Drivers/Constraints in input: lines should not appear")
-	}
-}
-
-func TestRenderCapsStandingFactors(t *testing.T) {
-	var drivers []string
-	for i := 0; i < maxStandingFactors+3; i++ {
-		drivers = append(drivers, fmt.Sprintf("driver%d", i))
-	}
-	out, err := render(statusdata.StatusData{Drivers: drivers}, trendSeries{}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	over := "driver0"
-	if strings.Contains(out, over) {
-		t.Errorf("%s present -- cap should have kept only the newest %d drivers", over, maxStandingFactors)
-	}
-	last := fmt.Sprintf("driver%d", maxStandingFactors+2)
-	if !strings.Contains(out, last) {
-		t.Error("newest driver missing -- cap should keep the newest, not the oldest")
-	}
-}
-
-func TestRenderDriversImmediatelyPrecedeContext(t *testing.T) {
-	// Markdown renders Drivers/Constraints/Context as one continuous bullet
-	// list -- a blank line mid-list would be non-idiomatic markdown, unlike
-	// the old ANSI report's own visual breathing-room convention. The thing
-	// that still matters is order: drivers before context, adjacent.
-	out, err := render(statusdata.StatusData{Drivers: []string{"d"}, Context: []string{"c"}}, trendSeries{}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(out, "\n")
-	var driversIdx, contextIdx = -1, -1
-	for i, l := range lines {
-		if strings.HasPrefix(l, "- ↑ ") {
-			driversIdx = i
-		}
-		if strings.Contains(l, "☑") {
-			contextIdx = i
-		}
-	}
-	if driversIdx < 0 || contextIdx < 0 {
-		t.Fatal("expected both a drivers line and a context line")
-	}
-	if contextIdx != driversIdx+1 {
-		t.Errorf("expected drivers and context on adjacent lines, got %d lines apart", contextIdx-driversIdx)
-	}
-}
-
 func TestRenderContextCap(t *testing.T) {
 	var lines []string
 	for i := 0; i < 15; i++ {
 		lines = append(lines, "line "+string(rune('a'+i)))
 	}
-	out, err := render(statusdata.StatusData{Context: lines}, trendSeries{}, "")
+	out, err := render(statusdata.StatusData{Context: lines}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +99,7 @@ func TestRenderContributionsCap(t *testing.T) {
 			Pushing:  []string{"p"}, Constraining: []string{"c"}, Durability: "durable",
 		})
 	}
-	out, err := render(statusdata.StatusData{Contributions: cs}, trendSeries{}, "")
+	out, err := render(statusdata.StatusData{Contributions: cs}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +119,7 @@ func TestRenderShowsPushingAndConstraining(t *testing.T) {
 	cs := []statusdata.Contribution{
 		{Decision: "d1", Pushing: []string{"ships faster"}, Constraining: []string{"only two hours before the demo"}, Durability: "durable"},
 	}
-	out, err := render(statusdata.StatusData{Contributions: cs}, trendSeries{}, "")
+	out, err := render(statusdata.StatusData{Contributions: cs}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +141,7 @@ func TestRenderKeepsOnlyFirstFactorPerDirection(t *testing.T) {
 	cs := []statusdata.Contribution{
 		{Decision: "d1", Pushing: []string{"factor A", "factor B"}, Constraining: []string{"limit X", "limit Y"}, Durability: "durable"},
 	}
-	out, err := render(statusdata.StatusData{Contributions: cs}, trendSeries{}, "")
+	out, err := render(statusdata.StatusData{Contributions: cs}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +165,7 @@ func TestRenderCapsFactorsPerList(t *testing.T) {
 		pushing = append(pushing, fmt.Sprintf("factor%d", i))
 	}
 	cs := []statusdata.Contribution{{Decision: "d", Pushing: pushing, Constraining: []string{"c"}, Durability: "durable"}}
-	out, err := render(statusdata.StatusData{Contributions: cs}, trendSeries{}, "")
+	out, err := render(statusdata.StatusData{Contributions: cs}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +183,7 @@ func TestRenderRiskyConsequenceUsesWarningGlyph(t *testing.T) {
 		{Next: "routine cleanup", LeadsTo: "l"},
 		{Next: "force-push to main", LeadsTo: "l", Risky: true},
 	}
-	out, err := render(statusdata.StatusData{Consequences: cs}, trendSeries{}, "")
+	out, err := render(statusdata.StatusData{Consequences: cs}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +202,7 @@ func TestRenderAcceptsRiskyCommandWithoutDisplayingIt(t *testing.T) {
 	cs := []statusdata.Consequence{
 		{Next: "force-push to main", LeadsTo: "l", Risky: true, RiskyCommand: "push --force"},
 	}
-	out, err := render(statusdata.StatusData{Consequences: cs}, trendSeries{}, "")
+	out, err := render(statusdata.StatusData{Consequences: cs}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +219,7 @@ func TestRenderConsequencesCap(t *testing.T) {
 	for i := 0; i < maxConsequences+3; i++ {
 		cs = append(cs, statusdata.Consequence{Next: "next " + string(rune('a'+i)), LeadsTo: "leads to"})
 	}
-	out, err := render(statusdata.StatusData{Consequences: cs}, trendSeries{}, "")
+	out, err := render(statusdata.StatusData{Consequences: cs}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,186 +238,23 @@ func TestRenderConsequencesCap(t *testing.T) {
 func TestRenderContributionValidation(t *testing.T) {
 	_, err := render(statusdata.StatusData{Contributions: []statusdata.Contribution{
 		{Decision: "d", Constraining: []string{"c"}, Durability: "durable"},
-	}}, trendSeries{}, "")
+	}}, "")
 	if err == nil {
 		t.Error("empty pushing: want an error, got nil")
 	}
 
 	_, err = render(statusdata.StatusData{Contributions: []statusdata.Contribution{
 		{Decision: "d", Pushing: []string{"p"}, Durability: "durable"},
-	}}, trendSeries{}, "")
+	}}, "")
 	if err == nil {
 		t.Error("empty constraining: want an error, got nil")
 	}
 
 	_, err = render(statusdata.StatusData{Contributions: []statusdata.Contribution{
 		{Decision: "d", Pushing: []string{"p"}, Constraining: []string{"c"}, Durability: "sort-of"},
-	}}, trendSeries{}, "")
+	}}, "")
 	if err == nil {
 		t.Error("invalid durability: want an error, got nil")
-	}
-}
-
-func TestRenderChainTooFewSteps(t *testing.T) {
-	_, err := render(statusdata.StatusData{Chains: []statusdata.Chain{
-		{Label: "l", Steps: []string{"a", "b"}},
-	}}, trendSeries{}, "")
-	if err == nil {
-		t.Error("2-step chain: want an error (below minChainSteps), got nil")
-	}
-}
-
-func TestRenderChainRendering(t *testing.T) {
-	out, err := render(statusdata.StatusData{Chains: []statusdata.Chain{
-		{Label: "cause", Steps: []string{"first", "second", "third"}},
-	}}, trendSeries{}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "cause") {
-		t.Error("label missing from output")
-	}
-	if !strings.Contains(out, "┌─") || !strings.Contains(out, "first") {
-		t.Error("first step should use the ┌─ connector")
-	}
-	if !strings.Contains(out, "├─") || !strings.Contains(out, "second") {
-		t.Error("a middle step should use the ├─ connector")
-	}
-	if !strings.Contains(out, "└─") || !strings.Contains(out, "third") {
-		t.Error("last step should use the └─ connector")
-	}
-	if i, j := strings.Index(out, "┌─"), strings.Index(out, "first"); i < 0 || j < i {
-		t.Error("┌─ should precede \"first\" in the output")
-	}
-	// Each step needs its own markdown list marker -- without one, a
-	// CommonMark-compliant renderer treats a non-blank line right after a
-	// list item as a lazy continuation of that item's own paragraph, not a
-	// new list item, and folds every step into the chain label's bullet.
-	for _, line := range strings.Split(out, "\n") {
-		if strings.Contains(line, "┌─") || strings.Contains(line, "├─") || strings.Contains(line, "└─") {
-			if !strings.HasPrefix(strings.TrimSpace(line), "-") {
-				t.Errorf("chain step line %q has no leading markdown list marker", line)
-			}
-		}
-	}
-}
-
-func TestRenderChainOmittedWhenAbsent(t *testing.T) {
-	out, err := render(statusdata.StatusData{Context: []string{"x"}}, trendSeries{}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out, "┌─") || strings.Contains(out, "├─") || strings.Contains(out, "└─") {
-		t.Error("no Chains in input: chain connector glyphs should not appear")
-	}
-}
-
-func TestRenderChainsCap(t *testing.T) {
-	cs := []statusdata.Chain{
-		{Label: "old chain", Steps: []string{"a", "b", "c"}},
-		{Label: "new chain", Steps: []string{"x", "y", "z"}},
-	}
-	out, err := render(statusdata.StatusData{Chains: cs}, trendSeries{}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(out, "⛓"); n != maxChains {
-		t.Errorf("got %d chains rendered, want %d (cap)", n, maxChains)
-	}
-	if !strings.Contains(out, "new chain") {
-		t.Error("newest chain missing -- cap should keep the newest, not the oldest")
-	}
-	if strings.Contains(out, "old chain") {
-		t.Error("oldest chain present -- cap should have dropped it")
-	}
-}
-
-func TestRenderSparklineGating(t *testing.T) {
-	cs := []statusdata.Contribution{{Decision: "d", Pushing: []string{"p"}, Constraining: []string{"c"}, Durability: "durable"}}
-
-	out, err := render(statusdata.StatusData{Contributions: cs}, trendSeries{ratio: make([]float64, minSparkPoints-1)}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out, "provisional trend") {
-		t.Error("below minSparkPoints: sparkline should not render")
-	}
-
-	out, err = render(statusdata.StatusData{Contributions: cs}, trendSeries{ratio: make([]float64, minSparkPoints)}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "provisional trend") {
-		t.Error("at minSparkPoints: sparkline should render")
-	}
-}
-
-func TestRenderSparklineShowsLatestValue(t *testing.T) {
-	cs := []statusdata.Contribution{{Decision: "d", Pushing: []string{"p"}, Constraining: []string{"c"}, Durability: "durable"}}
-	history := []float64{0.1, 0.2, 0.3, 0.4, 0.5, 0.73}
-	out, err := render(statusdata.StatusData{Contributions: cs}, trendSeries{ratio: history}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "73%") {
-		t.Error("sparkline row should show the latest (last) history value as a percentage, not just the shape")
-	}
-	if strings.Contains(out, "10%") {
-		t.Error("sparkline row showed the oldest value, not the latest")
-	}
-}
-
-func TestRenderCallsVelocityGating(t *testing.T) {
-	cs := []statusdata.Consequence{{Next: "n", LeadsTo: "l"}}
-
-	out, err := render(statusdata.StatusData{Consequences: cs}, trendSeries{calls: make([]float64, minSparkPoints-1)}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out, "tool-call velocity") {
-		t.Error("below minSparkPoints: velocity sparkline should not render")
-	}
-
-	out, err = render(statusdata.StatusData{Consequences: cs}, trendSeries{calls: make([]float64, minSparkPoints)}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "tool-call velocity") {
-		t.Error("at minSparkPoints: velocity sparkline should render")
-	}
-}
-
-func TestRenderCallsVelocityShowsLatestCountSingularAndPlural(t *testing.T) {
-	cs := []statusdata.Consequence{{Next: "n", LeadsTo: "l"}}
-
-	out, err := render(statusdata.StatusData{Consequences: cs}, trendSeries{calls: []float64{0, 2, 4, 6, 3, 1}}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "1 call") || strings.Contains(out, "1 calls") {
-		t.Errorf("latest value 1 should read \"1 call\", not \"1 calls\" or the older \"3\": %s", out)
-	}
-
-	out, err = render(statusdata.StatusData{Consequences: cs}, trendSeries{calls: []float64{0, 2, 4, 6, 1, 8}}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "8 calls") {
-		t.Errorf("latest value 8 should read \"8 calls\": %s", out)
-	}
-}
-
-func TestRenderCallsVelocityOrphanedWithoutConsequencesIsNotShown(t *testing.T) {
-	// Nested inside Consequences' own visibility, same as the provisional
-	// trend is nested inside Contributions' -- a trend about a section
-	// that isn't currently rendering anything reads as orphaned, not
-	// informative, even if the historical data still exists.
-	out, err := render(statusdata.StatusData{Context: []string{"x"}}, trendSeries{calls: make([]float64, minSparkPoints)}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out, "tool-call velocity") {
-		t.Error("no Consequences currently shown: velocity sparkline should not render")
 	}
 }
 
@@ -831,7 +433,7 @@ func TestLoadToolTallyThenRenderEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	tally := formatToolTally(tc.Count, now-tc.Since)
-	out, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: "ship the tally", LeadsTo: "l"}}}, trendSeries{}, tally)
+	out, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: "ship the tally", LeadsTo: "l"}}}, tally)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -895,7 +497,7 @@ func TestRenderAppendsToolTallyToLastConsequenceOnly(t *testing.T) {
 		{Next: "first next", LeadsTo: "l1"},
 		{Next: "second next", LeadsTo: "l2"},
 	}
-	out, err := render(statusdata.StatusData{Consequences: cs}, trendSeries{}, "  — 14 calls, 23m")
+	out, err := render(statusdata.StatusData{Consequences: cs}, "  — 14 calls, 23m")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -919,11 +521,11 @@ func TestRenderReservesRoomForToolTallyWhenTruncatingNext(t *testing.T) {
 	// accounting needed until one is actually appended.
 	next := "commit wiring drivers/constraints into -headline (headlineLines reorder, tests, README, CHANGELOG), then make install and git push"
 
-	withoutTally, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: next, LeadsTo: "l"}}}, trendSeries{}, "")
+	withoutTally, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: next, LeadsTo: "l"}}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	withTally, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: next, LeadsTo: "l"}}}, trendSeries{}, "  — 50 calls, 566m")
+	withTally, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: next, LeadsTo: "l"}}}, "  — 50 calls, 566m")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -946,7 +548,7 @@ func TestRenderReservesRoomForToolTallyWhenTruncatingNext(t *testing.T) {
 
 func TestRenderOmitsToolTallyWhenEmpty(t *testing.T) {
 	cs := []statusdata.Consequence{{Next: "only next", LeadsTo: "l"}}
-	out, err := render(statusdata.StatusData{Consequences: cs}, trendSeries{}, "")
+	out, err := render(statusdata.StatusData{Consequences: cs}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -980,13 +582,7 @@ func TestSanitizeTextPreservesOrdinaryUnicodeText(t *testing.T) {
 func TestSanitizeStatusDataCoversEveryRenderedField(t *testing.T) {
 	esc := "poison\x1b[2Jtext"
 	d := statusdata.StatusData{
-		Drivers:     []string{esc},
-		Constraints: []string{esc},
-		Context:     []string{esc},
-		Chains: []statusdata.Chain{{
-			Label: esc,
-			Steps: []string{esc, esc, esc},
-		}},
+		Context: []string{esc},
 		Contributions: []statusdata.Contribution{{
 			Decision: esc, Pushing: []string{esc}, Constraining: []string{esc}, Durability: "durable",
 		}},
@@ -994,8 +590,7 @@ func TestSanitizeStatusDataCoversEveryRenderedField(t *testing.T) {
 	}
 	got := sanitizeStatusData(d)
 	fields := []string{
-		got.Drivers[0], got.Constraints[0],
-		got.Context[0], got.Chains[0].Label, got.Chains[0].Steps[0],
+		got.Context[0],
 		got.Contributions[0].Decision, got.Contributions[0].Pushing[0], got.Contributions[0].Constraining[0],
 		got.Consequences[0].Next, got.Consequences[0].LeadsTo,
 	}
@@ -1015,10 +610,7 @@ func TestCapStatusDataKeepsNewestPerSection(t *testing.T) {
 		return out
 	}
 	d := statusdata.StatusData{
-		Drivers:     seq(maxStandingFactors + 2),
-		Constraints: seq(maxStandingFactors + 2),
-		Context:     seq(maxContextLines + 2),
-		Chains:      []statusdata.Chain{{Label: "old"}, {Label: "new"}},
+		Context: seq(maxContextLines + 2),
 		Contributions: []statusdata.Contribution{
 			{Decision: "d0"}, {Decision: "d1"}, {Decision: "d2"}, {Decision: "d3"},
 		},
@@ -1028,23 +620,8 @@ func TestCapStatusDataKeepsNewestPerSection(t *testing.T) {
 	}
 	got := capStatusData(d)
 
-	if n := len(got.Drivers); n != maxStandingFactors {
-		t.Errorf("Drivers has %d entries, want %d", n, maxStandingFactors)
-	}
-	if want := fmt.Sprintf("item %d", maxStandingFactors+1); got.Drivers[len(got.Drivers)-1] != want {
-		t.Errorf("Drivers dropped the newest entry, got last=%q want %q", got.Drivers[len(got.Drivers)-1], want)
-	}
-	if n := len(got.Constraints); n != maxStandingFactors {
-		t.Errorf("Constraints has %d entries, want %d", n, maxStandingFactors)
-	}
 	if n := len(got.Context); n != maxContextLines {
 		t.Errorf("Context has %d entries, want %d", n, maxContextLines)
-	}
-	if n := len(got.Chains); n != maxChains {
-		t.Errorf("Chains has %d entries, want %d", n, maxChains)
-	}
-	if got.Chains[0].Label != "new" {
-		t.Errorf("Chains kept the oldest entry, got %q want %q", got.Chains[0].Label, "new")
 	}
 	if n := len(got.Contributions); n != maxContributions {
 		t.Errorf("Contributions has %d entries, want %d", n, maxContributions)
@@ -1062,13 +639,12 @@ func TestCapStatusDataKeepsNewestPerSection(t *testing.T) {
 
 func TestCapStatusDataLeavesShortDataUntouched(t *testing.T) {
 	d := statusdata.StatusData{
-		Drivers:       []string{"one driver"},
 		Context:       []string{"one context line"},
 		Contributions: []statusdata.Contribution{{Decision: "only decision"}},
 		Consequences:  []statusdata.Consequence{{Next: "only next"}},
 	}
 	got := capStatusData(d)
-	if len(got.Drivers) != 1 || len(got.Context) != 1 || len(got.Contributions) != 1 || len(got.Consequences) != 1 {
+	if len(got.Context) != 1 || len(got.Contributions) != 1 || len(got.Consequences) != 1 {
 		t.Errorf("capStatusData shortened data that was already under every cap: %+v", got)
 	}
 }
@@ -1167,5 +743,34 @@ func TestTruncateWordsEscapesMarkdownStructuralCharacters(t *testing.T) {
 	want := "run \\`render-status\\` with \\*any\\* flag, e.g. --dry\\_run"
 	if got != want {
 		t.Errorf("truncateWords(%q) = %q, want %q", in, got, want)
+	}
+}
+
+func TestRenderLegacyInputWithRemovedKeys(t *testing.T) {
+	old := `{
+  "drivers": ["ship by EOD"],
+  "constraints": ["license blocks us"],
+  "chains": [{"label": "c", "steps": ["a", "b", "c"]}],
+  "context": ["a settled fact"],
+  "contributions": [{"decision": "keep it", "pushing": ["p"], "constraining": ["q"], "durability": "durable"}],
+  "consequences": [{"next": "do the thing", "leads_to": "done"}]
+}`
+	var d statusdata.StatusData
+	if err := json.Unmarshal([]byte(old), &d); err != nil {
+		t.Fatalf("old input with removed keys failed to load: %v", err)
+	}
+	out, err := render(d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"a settled fact", "keep it", "do the thing"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render missing %q:\n%s", want, out)
+		}
+	}
+	for _, gone := range []string{"ship by EOD", "license blocks us", "⛓"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("render still shows removed content %q:\n%s", gone, out)
+		}
 	}
 }

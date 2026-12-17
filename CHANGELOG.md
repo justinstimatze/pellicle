@@ -8,6 +8,14 @@ version constant.
 
 No tagged release yet. Everything below is on `main`.
 
+### Removed
+
+- The provisional-trend and tool-call-velocity sparklines, the
+  `status-history.jsonl` history behind them, the Drivers/Constraints
+  standing-factor lines and Chains. Old `status-input.json` files that still
+  carry `drivers`, `constraints` or `chains` load fine; the keys are ignored.
+  The per-consequence tool tally is unchanged.
+
 ### Added
 
 - `pellicle values inject|list [--json]`: an optional SessionStart hook that

@@ -58,10 +58,7 @@ with sections told apart by shape rather than printed headers:
 
 ```json
 {
-  "drivers": ["standing, salient facts pushing toward the project as a whole"],
-  "constraints": ["standing, salient limits on it -- a deadline, a license block"],
   "context": ["settled facts, newest last"],
-  "chains": [{"label": "optional, 1-4 words", "steps": ["at least 3 steps"]}],
   "contributions": [
     {"decision": "...", "pushing": ["what's driving toward this"], "constraining": ["what's bounding or limiting it"], "durability": "provisional | durable"}
   ],
@@ -79,9 +76,8 @@ Every field renders behind a glyph, not a text label:
 
 | Glyph | Meaning |
 |---|---|
-| `↑` / `↓` | a driving / restraining factor — Drivers and Constraints (standing, project-level), or a Contribution's own `pushing`/`constraining` (Lewin's force-field framing, reused at both scopes) |
+| `↑` / `↓` | a Contribution's own `pushing`/`constraining` factor (Lewin's force-field framing) |
 | `☑` | a settled Context fact |
-| `⛓` `┌─` `├─` `└─` | a Chain's label, and its connected steps |
 | `○` / `●` | a Contribution's durability — provisional / durable, the same hollow/filled logic as `☐`/`☑` |
 | `☐` / `⚠` | a Consequence's `next` action — routine / risky |
 | `↳` | where a Consequence's `next` action leads |
@@ -90,28 +86,10 @@ No repeated text labels (`pushing:`, `next:`, and so on) — the glyph and
 its fixed position in the report carry the meaning once you've seen it a
 turn or two.
 
-`drivers` and `constraints` (both optional) are a different scope from
-Contributions' own `pushing`/`constraining`: a *standing*, project-level
-fact — "ship by EOD", "can't use this library, its license blocks us" —
-not something tied to one decision. Added after Contributions' own
-pushing/constraining shipped and turned out too granular for what was
-actually needed here: a real constraint like a license block shouldn't
-live and die with whichever Contribution happened to first mention it and
-then age out under `maxContributions` — it's still true and still binding
-long after that decision scrolls off. Both are sparse by design (capped
-at 4, keep-newest — "the salient ones," not everything) and render first,
-before Context, since a reader should have the binding facts in mind
-before reading anything they shaped.
-
-Content growth is capped, silently, keeping the newest entries: 4
-Drivers, 4 Constraints, 6 Context lines, 3 Contributions, 2 Consequences,
-1 chain (chains need 3+ steps or `render()` errors — validate, don't
-silently demote to prose). Every free-text field is also capped in
-length: 20 words per field, 12 words per item for Drivers/Constraints'
-multi-item lines (each item truncated individually before joining with
-`; ` — not `, `, since a real item can contain its own internal commas),
-and only the first entry of a `pushing`/`constraining` array renders at
-all — a second or third factor is dropped whole rather than truncated
+Content growth is capped, silently, keeping the newest entries: 6
+Context lines, 3 Contributions, 2 Consequences. Every free-text field is
+also capped in length: 20 words per field, and only the first entry of a
+`pushing`/`constraining` array renders at all — a second or third factor is dropped whole rather than truncated
 into nonsense, since a real factor already runs close to a line's own
 budget on its own. A Consequence's `next` text gets a smaller character
 budget when a tool-call tally will be appended right after it, so the
@@ -155,7 +133,7 @@ deliberately diverging: an ADR is permanent, checked in, and reviewed in
 a PR; a Contribution is ephemeral, capped at 3, keep-newest, and
 self-authored per turn, a working sketch rather than a filed record. When
 one gets silently dropped by the cap, that's a cost accepted on purpose,
-not a gap — git and `status-history.jsonl` are the actual audit trail;
+not a gap — git is the actual audit trail;
 the strip's job is "what's live right now," not "what was ever decided."
 
 Consequences carry `risky` (bool) — flags a `next` action as high-stakes
@@ -190,21 +168,6 @@ increments a sidecar on every tool call; `render()` resets the count
 whenever the sidecar's stored goal no longer exact-matches the newest
 Consequence's `next` text — rephrasing a goal even slightly starts the
 count over, a deliberate simplicity tradeoff.
-
-A `provisional trend` sparkline appears once at least 6 renders have been
-recorded to `status-history.jsonl` (gitignored, capped at 40 points) — the
-fraction of recent Contributions marked `"provisional"`. Trending toward 0
-(everything durable) is a confidence signal — it means Claude has stopped
-hedging, independent of whether the underlying decisions were actually
-right.
-
-A second `tool-call velocity` sparkline tracks the same tool-tally count
-next to the newest Consequence, over time instead of just at the
-current instant — raw calls, not a percentage. It's gated and capped
-independently of the provisional trend, and only shows up alongside a
-currently-rendered Consequences section, the same way the provisional
-trend only shows up alongside Contributions — a trend about a section
-that isn't currently on screen just reads as orphaned.
 
 The `updated HH:MM:SS` timestamp (plus the over-budget diagnostic, when
 there is one) sits in the report's own header line. Markdown has no
@@ -313,8 +276,7 @@ relative to its own script path.
 `make build` builds local `./render-status` and `./lint-content` binaries
 instead, version-stamped from the current git tag (`make version` prints
 what a build would stamp). `make test` runs `render-status`'s test suite —
-the pure functions (sparkline math, history round-tripping, render caps
-and validation) are covered; the bash scripts are not.
+the pure functions (render caps and validation) are covered; the bash scripts are not.
 
 ## Wiring it up
 

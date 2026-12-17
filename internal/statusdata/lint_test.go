@@ -7,12 +7,7 @@ import (
 
 func TestExtractFieldsWalksEverySection(t *testing.T) {
 	d := StatusData{
-		Drivers:     []string{"ship by EOD"},
-		Constraints: []string{"license blocks this library"},
-		Context:     []string{"a settled fact"},
-		Chains: []Chain{
-			{Label: "a label", Steps: []string{"step one", "step two", "step three"}},
-		},
+		Context: []string{"a settled fact"},
 		Contributions: []Contribution{
 			{Decision: "a decision", Pushing: []string{"p"}, Constraining: []string{"c"}, Durability: "durable"},
 		},
@@ -23,13 +18,7 @@ func TestExtractFieldsWalksEverySection(t *testing.T) {
 	fs := ExtractFields(d)
 
 	want := map[string]string{
-		"drivers[0]":                       "ship by EOD",
-		"constraints[0]":                   "license blocks this library",
 		"context[0]":                       "a settled fact",
-		"chains[0].label":                  "a label",
-		"chains[0].steps[0]":               "step one",
-		"chains[0].steps[1]":               "step two",
-		"chains[0].steps[2]":               "step three",
 		"contributions[0].decision":        "a decision",
 		"contributions[0].pushing[0]":      "p",
 		"contributions[0].constraining[0]": "c",
@@ -42,27 +31,6 @@ func TestExtractFieldsWalksEverySection(t *testing.T) {
 	for _, f := range fs {
 		if want[f.Label] != f.Text {
 			t.Errorf("field %q = %q, want %q", f.Label, f.Text, want[f.Label])
-		}
-	}
-}
-
-func TestExtractFieldsUsesTheShorterBudgetForDriversAndConstraintsOnly(t *testing.T) {
-	d := StatusData{
-		Drivers:     []string{"a driver"},
-		Constraints: []string{"a constraint"},
-		Context:     []string{"a context line"},
-		Contributions: []Contribution{
-			{Decision: "d", Pushing: []string{"p"}, Constraining: []string{"c"}, Durability: "durable"},
-		},
-		Consequences: []Consequence{{Next: "n", LeadsTo: "l"}},
-	}
-	for _, f := range ExtractFields(d) {
-		wantShort := f.Label == "drivers[0]" || f.Label == "constraints[0]"
-		if wantShort && f.Budget != MaxStandingFactWords {
-			t.Errorf("%s: got budget %d, want the shorter MaxStandingFactWords (%d)", f.Label, f.Budget, MaxStandingFactWords)
-		}
-		if !wantShort && f.Budget != MaxFieldWords {
-			t.Errorf("%s: got budget %d, want MaxFieldWords (%d)", f.Label, f.Budget, MaxFieldWords)
 		}
 	}
 }
@@ -80,17 +48,6 @@ func TestExtractFieldsOnlyKeepsTheFirstPushingAndConstrainingItem(t *testing.T) 
 	for _, f := range ExtractFields(d) {
 		if strings.Contains(f.Text, "second") {
 			t.Errorf("field %q = %q, a dropped second item should never be checked", f.Label, f.Text)
-		}
-	}
-}
-
-func TestExtractFieldsSkipsEmptyChainLabel(t *testing.T) {
-	d := StatusData{
-		Chains: []Chain{{Steps: []string{"a", "b", "c"}}},
-	}
-	for _, f := range ExtractFields(d) {
-		if f.Label == "chains[0].label" {
-			t.Error("an empty chain label should not produce a field to check")
 		}
 	}
 }

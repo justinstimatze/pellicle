@@ -92,5 +92,5 @@ else
   LABELS="$SHOWN"
 fi
 
-MSG="lint-content: $SUMMARY in status-input.json ($LABELS) -- render-status will silently truncate these with … at maxLineWords=20/maxStandingFactorWords=12. Tighten them now if they're still load-bearing, or leave them if the truncation is fine."
+MSG="lint-content: $SUMMARY in status-input.json ($LABELS) -- render-status will silently truncate these with … at maxLineWords=20. Tighten them now if they're still load-bearing, or leave them if the truncation is fine."
 printf '{"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": %s}}\n' "$(printf '%s' "$MSG" | jq -R .)"

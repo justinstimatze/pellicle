@@ -6,9 +6,8 @@ import (
 )
 
 // Field is one free-text string pulled out of a StatusData, labelled with
-// where it came from and word-budgeted the same way render-status would
-// budget it: MaxStandingFactWords for a Driver/Constraint, MaxFieldWords
-// for everything else. Shared by lint-content (which reports over-budget
+// where it came from and word-budgeted the way render-status would
+// budget it (MaxFieldWords). Shared by lint-content (which reports over-budget
 // fields at write time) and render-status (which counts them for its own
 // diagnostic strip) so the two can't drift apart on what counts as over.
 type Field struct {
@@ -24,22 +23,8 @@ type Field struct {
 // already dropped whole, not truncated.
 func ExtractFields(d StatusData) []Field {
 	var out []Field
-	for i, s := range d.Drivers {
-		out = append(out, Field{fmt.Sprintf("drivers[%d]", i), s, MaxStandingFactWords})
-	}
-	for i, s := range d.Constraints {
-		out = append(out, Field{fmt.Sprintf("constraints[%d]", i), s, MaxStandingFactWords})
-	}
 	for i, s := range d.Context {
 		out = append(out, Field{fmt.Sprintf("context[%d]", i), s, MaxFieldWords})
-	}
-	for i, c := range d.Chains {
-		if c.Label != "" {
-			out = append(out, Field{fmt.Sprintf("chains[%d].label", i), c.Label, MaxFieldWords})
-		}
-		for j, s := range c.Steps {
-			out = append(out, Field{fmt.Sprintf("chains[%d].steps[%d]", i, j), s, MaxFieldWords})
-		}
 	}
 	for i, c := range d.Contributions {
 		out = append(out, Field{fmt.Sprintf("contributions[%d].decision", i), c.Decision, MaxFieldWords})

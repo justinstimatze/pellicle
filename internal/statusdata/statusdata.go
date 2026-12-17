@@ -39,8 +39,7 @@ type Contribution struct {
 	Durability   string   `json:"durability"` // "provisional" or "durable"
 }
 
-// Consequence is a next/leads_to pair -- one forward hop, not a sequence
-// (see Chain for that).
+// Consequence is a next/leads_to pair -- one forward hop.
 type Consequence struct {
 	Next    string `json:"next"`
 	LeadsTo string `json:"leads_to"`
@@ -64,53 +63,17 @@ type Consequence struct {
 	RiskyCommand string `json:"risky_command,omitempty"`
 }
 
-// Chain renders a causal sequence -- A led to B led to C. Distinct from
-// Consequence's next/leads_to, which is always exactly one hop.
-// MinChainSteps is lucida's own bar for this shape: orchestrator.py's
-// mermaid trivial-filter also requires >=3 nodes before it earns a diagram
-// over prose ("too few nodes -- a 1-2 node graph reads as prose").
-type Chain struct {
-	Label string   `json:"label"` // optional, 1-4 words
-	Steps []string `json:"steps"`
-}
-
-// MinChainSteps is the minimum step count render() requires -- fewer than
-// this and render() errors rather than silently demoting the chain to
-// prose.
-const MinChainSteps = 3
-
 // MaxFieldWords is the word budget render-status truncates a single
 // clause-shaped field to (a Context line, a Contribution's decision or its
-// one kept pushing/constraining item, a Consequence's next/leads_to, a
-// chain label or step). lint-content checks the same budget before
-// render() ever gets a chance to silently truncate one, rather than the
+// one kept pushing/constraining item, a Consequence's next/leads_to). lint-content checks
+// the same budget before render() ever gets a chance to silently truncate one, rather than the
 // two tools drifting apart on the number. See render-status's own
 // maxLineWords comment for how it was calibrated.
 const MaxFieldWords = 20
 
-// MaxStandingFactWords is the shorter budget for a Driver/Constraint item.
-// A standing fact is meant to read like "ship by EOD", not a full clause.
-// See render-status's own maxStandingFactorWords comment.
-const MaxStandingFactWords = 12
-
 // StatusData is status-input.json's top-level shape.
 type StatusData struct {
-	// Drivers/Constraints are standing, project-level facts -- "ship by
-	// EOD", "can't use this library, its license blocks us" -- not tied
-	// to any one decision the way a Contribution's Pushing/Constraining
-	// are. Added (2026-08-21) after Contributions' pushing/constraining
-	// turned out too granular for what this section actually needs to
-	// surface: a real constraint like a license block shouldn't live and die with
-	// whichever Contribution happened to first mention it and then age
-	// out under render-status's own cap -- it's still true and still
-	// binding long after that. Both optional and both sparse by design:
-	// most turns have nothing NEW to say here, and forcing authorship when
-	// nothing standing has changed is exactly the padding this project has
-	// spent effort cutting, not adding.
-	Drivers       []string       `json:"drivers,omitempty"`
-	Constraints   []string       `json:"constraints,omitempty"`
 	Context       []string       `json:"context"`
-	Chains        []Chain        `json:"chains"`
 	Contributions []Contribution `json:"contributions"`
 	Consequences  []Consequence  `json:"consequences"`
 }

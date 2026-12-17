@@ -100,7 +100,7 @@ const (
 
 	// maxLineWords truncates any single free-text field (a Context line, a
 	// Contribution's decision/tradeoff/crux, a Consequence's
-	// next/leads_to, a chain step) as a safety valve against a genuine
+	// next/leads_to) as a safety valve against a genuine
 	// outlier, not routine trimming. Was 10, calibrated to a "dataword"
 	// ideal (Tufte's sparkline definition: "data-intense, design-simple,
 	// word-sized graphics") that didn't match how these fields actually
@@ -126,25 +126,6 @@ const (
 	// to spare.
 	tallyReserveChars = 24
 
-	// minSparkPoints/maxSparkPoints follow lucida's own sparkline specialist
-	// rule (specialists.py SPARKLINE_SYSTEM: "6-40 points... below 6 points,
-	// callouts read better") -- not lucida's actual code gate, which drifted
-	// to <4 (orchestrator.py _trivial_sparkline) and contradicts its own
-	// message text. The design intent is 6, so pellicle uses 6.
-	minSparkPoints = 6
-	maxSparkPoints = 40
-
-	// maxChains closes the one section every other cap here already covers
-	// -- Chains had no cap at all, so a single chain, once added, rendered
-	// unconditionally forever regardless of relevance (caught live: the
-	// row-1-debugging chain from this project's early history was still
-	// rendering every turn, months of real content later). Keep-newest, 1
-	// -- a chain is already a 4+ line structure (label + 3+ steps), so more
-	// than one at a time would dominate the whole peripheral display, and
-	// chains are meant to be rare (see statusdata.MinChainSteps' own comment: "too
-	// few nodes reads as prose").
-	maxChains = 1
-
 	// maxFactorsPerList caps how many pushing/constraining items render per
 	// Contribution -- silent-keep-first, same shape as every other cap
 	// here. Dropped 3 -> 1 (2026-08-22): measured against this project's
@@ -161,27 +142,6 @@ const (
 	// factors, each its own line) if one factor per direction turns out
 	// too thin in practice.
 	maxFactorsPerList = 1
-
-	// maxStandingFactors caps Drivers and Constraints (statusdata.StatusData's own
-	// comment) at the same size, keep-newest. The design brief for this
-	// section was "the salient ones" -- a list past a handful stops being
-	// salient and starts being everything.
-	maxStandingFactors = 4
-
-	// maxStandingFactorWords is the per-item truncation budget joinTruncated
-	// applies to each Driver/Constraint before joining them onto one line --
-	// deliberately smaller than maxLineWords. Drivers/Constraints are
-	// standing facts by their own definition ("ship by EOD", "can't use
-	// this library, its license blocks us"), not full clauses the way a
-	// Contribution's decision or a Context line are, so a shorter per-item
-	// budget matches what the section is actually for. No real content has
-	// exercised this yet (Drivers/Constraints are sparse by design -- see
-	// statusdata.StatusData's own comment); chosen to comfortably fit the
-	// example facts above ("ship by EOD", "can't use this library, its
-	// license blocks us") rather than measured against real overflow. The number
-	// itself lives in internal/statusdata (MaxStandingFactWords), same
-	// reasoning as maxLineWords above.
-	maxStandingFactorWords = statusdata.MaxStandingFactWords
 )
 
 // statusGlyph gives durability a shape -- hollow for provisional, filled
@@ -194,7 +154,7 @@ func statusGlyph(durability string) string {
 	return "●"
 }
 
-// contribution, consequence, chain, and statusData moved to
+// contribution, consequence, and statusData moved to
 // internal/statusdata (2026-08-22) so lint-content can parse the same
 // schema render-status does without the two drifting apart on what a
 // field is called or how it's shaped.
@@ -224,20 +184,8 @@ func sanitizeText(s string) string {
 // status-input.json by status-risk-gate.sh, not through this binary at
 // all), so sanitizing it here wouldn't reach the place it actually matters.
 func sanitizeStatusData(d statusdata.StatusData) statusdata.StatusData {
-	for i := range d.Drivers {
-		d.Drivers[i] = sanitizeText(d.Drivers[i])
-	}
-	for i := range d.Constraints {
-		d.Constraints[i] = sanitizeText(d.Constraints[i])
-	}
 	for i := range d.Context {
 		d.Context[i] = sanitizeText(d.Context[i])
-	}
-	for i := range d.Chains {
-		d.Chains[i].Label = sanitizeText(d.Chains[i].Label)
-		for j := range d.Chains[i].Steps {
-			d.Chains[i].Steps[j] = sanitizeText(d.Chains[i].Steps[j])
-		}
 	}
 	for i := range d.Contributions {
 		d.Contributions[i].Decision = sanitizeText(d.Contributions[i].Decision)
@@ -257,7 +205,7 @@ func sanitizeStatusData(d statusdata.StatusData) statusdata.StatusData {
 
 // capStatusData prunes d down to exactly the keep-newest slices render()
 // already caps each section to on its own (maxContextLines,
-// maxContributions, maxConsequences, maxChains, maxStandingFactors) --
+// maxContributions, maxConsequences) --
 // duplicated as a no-op here, not a new truncation rule: those caps only
 // ever trimmed what got displayed, while status-input.json itself kept
 // every entry ever written, forever. That gap is why lint-content's
@@ -277,15 +225,6 @@ func capStatusData(d statusdata.StatusData) statusdata.StatusData {
 	}
 	if len(d.Consequences) > maxConsequences {
 		d.Consequences = d.Consequences[len(d.Consequences)-maxConsequences:]
-	}
-	if len(d.Chains) > maxChains {
-		d.Chains = d.Chains[len(d.Chains)-maxChains:]
-	}
-	if len(d.Drivers) > maxStandingFactors {
-		d.Drivers = d.Drivers[len(d.Drivers)-maxStandingFactors:]
-	}
-	if len(d.Constraints) > maxStandingFactors {
-		d.Constraints = d.Constraints[len(d.Constraints)-maxStandingFactors:]
 	}
 	return d
 }
@@ -310,137 +249,6 @@ func marshalPrunedInput(d statusdata.StatusData) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
-}
-
-// provisionalRatio is the fraction of Contributions marked "provisional"
-// in a render call -- replaced meanBiasRatio (2026-08-21), which averaged
-// each Contribution's own for/against self-score into a "bias" number that
-// answered the wrong question: it tracked how confident the scoring was,
-// not anything about the project. A session where this trends toward 0
-// (everything durable) is a real signal worth a glance -- confidence
-// hasn't just gone up, hedging has stopped, which is exactly the kind of
-// drift a reader re-entering the session should be able to catch. A
-// per-decision series was considered instead of per-render, but decisions
-// are specific and turn-scoped -- exact wording rarely repeats, so a
-// per-decision series would almost never reach minSparkPoints.
-func provisionalRatio(cs []statusdata.Contribution) (float64, bool) {
-	if len(cs) == 0 {
-		return 0, false
-	}
-	var provisional int
-	for _, c := range cs {
-		if c.Durability == "provisional" {
-			provisional++
-		}
-	}
-	return float64(provisional) / float64(len(cs)), true
-}
-
-// historyPoint's two metrics are each independently optional: Ratio needs
-// at least one Contribution (provisionalRatio's own gate), Calls needs at
-// least one Consequence with a live tool tally, and a real render can have
-// either, both, or neither. Pointers, not a bare float64/int plus a
-// separate "present" bool -- nil already means "not recorded" without a
-// second field that could drift out of sync with the first.
-type historyPoint struct {
-	Time  int64    `json:"time"`
-	Ratio *float64 `json:"ratio,omitempty"`
-	Calls *int     `json:"calls,omitempty"`
-}
-
-// historyPath derives status-history.jsonl as a sibling of out, the same
-// convention paint.log uses in main.go (derived from content_file, not a
-// hardcoded path) -- each project adopting pellicle gets its own history.
-func historyPath(out string) string {
-	return filepath.Join(filepath.Dir(out), "status-history.jsonl")
-}
-
-// appendHistory is best-effort: a failed write here must never fail the
-// render it's attached to, matching logPaint's own "never fail loudly" rule
-// in main.go. ratio and calls are each nil when this render has nothing to
-// say about that metric; a point with neither is skipped entirely, since
-// there's nothing in it to ever read back out.
-func appendHistory(path string, ratio *float64, calls *int) error {
-	if ratio == nil && calls == nil {
-		return nil
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	line, err := json.Marshal(historyPoint{Time: time.Now().Unix(), Ratio: ratio, Calls: calls})
-	if err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := fmt.Fprintln(f, string(line)); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
-}
-
-// readHistory returns every point in path, oldest first, both series still
-// interleaved and uncapped -- ratioSeries/callsSeries below extract and cap
-// each one independently, since the two are gated on different content and
-// a real render's history can have gaps in either one that don't line up.
-// A malformed line is skipped, not fatal -- consistent with the rest of
-// this file treating the history/log files as best-effort, not a source of
-// truth.
-func readHistory(path string) ([]historyPoint, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
-	var points []historyPoint
-	for _, l := range lines {
-		if l == "" {
-			continue
-		}
-		var p historyPoint
-		if err := json.Unmarshal([]byte(l), &p); err != nil {
-			continue
-		}
-		points = append(points, p)
-	}
-	return points, nil
-}
-
-// lastN keeps the newest n values, same keep-newest shape as every other
-// cap in this file.
-func lastN(vals []float64, n int) []float64 {
-	if len(vals) > n {
-		return vals[len(vals)-n:]
-	}
-	return vals
-}
-
-// ratioSeries/callsSeries pull one metric out of points, skipping any point
-// where it wasn't recorded, then cap to the newest maxSparkPoints -- capped
-// per series rather than per point, since ratioSeries and callsSeries can
-// have gaps in different places.
-func ratioSeries(points []historyPoint) []float64 {
-	var out []float64
-	for _, p := range points {
-		if p.Ratio != nil {
-			out = append(out, *p.Ratio)
-		}
-	}
-	return lastN(out, maxSparkPoints)
-}
-
-func callsSeries(points []historyPoint) []float64 {
-	var out []float64
-	for _, p := range points {
-		if p.Calls != nil {
-			out = append(out, float64(*p.Calls))
-		}
-	}
-	return lastN(out, maxSparkPoints)
 }
 
 // toolCount is the sidecar status-tool-count.sh increments on every tool
@@ -499,8 +307,7 @@ func expireStaleConsequence(d statusdata.StatusData, tc toolCount) statusdata.St
 	return d
 }
 
-// toolCountFile is cwd-relative -- NOT a sibling of -out the way
-// historyPath derives status-history.jsonl from it. render-status is
+// toolCountFile is cwd-relative -- NOT derived from -out. render-status is
 // always invoked from the project root by every existing convention in
 // this codebase (status-input.json and status.txt are both bare relative
 // names already), so this isn't a new assumption -- and it has to be this
@@ -640,33 +447,6 @@ func formatToolTally(count int, elapsedSeconds int64) string {
 	return fmt.Sprintf("  — %d %s, %s", count, call, formatDuration(elapsedSeconds))
 }
 
-var sparkBlocks = []rune("▁▂▃▄▅▆▇█")
-
-// sparkline renders shape, not value, per lucida's own rule -- normalized
-// to the shown window's own min/max, not any fixed scale. A flat series
-// (max == min) renders as a level mid-height line rather than dividing by
-// zero.
-func sparkline(values []float64) string {
-	lo, hi := values[0], values[0]
-	for _, v := range values {
-		if v < lo {
-			lo = v
-		}
-		if v > hi {
-			hi = v
-		}
-	}
-	var b strings.Builder
-	for _, v := range values {
-		idx := len(sparkBlocks) / 2
-		if hi > lo {
-			idx = int((v - lo) / (hi - lo) * float64(len(sparkBlocks)-1))
-		}
-		b.WriteRune(sparkBlocks[idx])
-	}
-	return b.String()
-}
-
 // maxLineChars backstops truncateWords' word-boundary cut. strings.Fields
 // treats any whitespace-free run -- a URL, a long CJK sentence (CJK text
 // doesn't use inter-word spaces the way Latin scripts do) -- as a single
@@ -760,30 +540,9 @@ func joinTruncated(items []string, maxItems, perItemWords int) string {
 	return strings.Join(parts, "; ")
 }
 
-// trendSeries bundles this render's two momentum series -- ratio (the
-// provisional fraction) and calls (tool-call count per goal) -- into one
-// value rather than two trailing []float64 params. Both are the same
-// underlying type, so two separate params would let a caller transpose
-// them without the compiler ever catching it; a named field makes the
-// mistake a type-checked one instead.
-type trendSeries struct {
-	ratio []float64
-	calls []float64
-}
-
-// cappedChains/cappedContributions return d's own Chains/Contributions
-// already capped to maxChains/maxContributions -- shared between render()
-// and validateStatusData so validation runs against exactly the entries
-// that get shown, not entries a cap would have already dropped before a
-// reader ever saw them.
-func cappedChains(d statusdata.StatusData) []statusdata.Chain {
-	c := d.Chains
-	if len(c) > maxChains {
-		c = c[len(c)-maxChains:]
-	}
-	return c
-}
-
+// cappedContributions returns d's Contributions already capped to
+// maxContributions -- shared between render() and validateStatusData so
+// validation runs against exactly the entries that get shown.
 func cappedContributions(d statusdata.StatusData) []statusdata.Contribution {
 	c := d.Contributions
 	if len(c) > maxContributions {
@@ -792,19 +551,10 @@ func cappedContributions(d statusdata.StatusData) []statusdata.Contribution {
 	return c
 }
 
-// validateStatusData checks the two things render() depends on but can't
-// recover from -- a chain with too few steps, or a contribution missing
-// pushing/constraining/a valid durability -- against the already-capped
-// views (cappedChains/cappedContributions), same as render() checked
-// inline before this was extracted. Checked in this order (chains before
-// contributions) so a multi-invalid-field input surfaces the same first
-// error render() would have found rendering top to bottom.
+// validateStatusData checks the one thing render() depends on but can't
+// recover from -- a contribution missing pushing/constraining/a valid
+// durability -- against the already-capped view (cappedContributions).
 func validateStatusData(d statusdata.StatusData) error {
-	for _, c := range cappedChains(d) {
-		if len(c.Steps) < statusdata.MinChainSteps {
-			return fmt.Errorf("chain %q: too few steps (%d) -- a 1-2 step sequence reads as prose, use context or consequences instead", c.Label, len(c.Steps))
-		}
-	}
 	for _, c := range cappedContributions(d) {
 		if len(c.Pushing) == 0 {
 			return fmt.Errorf("contribution %q: pushing must name at least one factor", c.Decision)
@@ -823,9 +573,8 @@ func validateStatusData(d statusdata.StatusData) error {
 // which status-fallback.sh's Stop hook drops into Claude Code's own
 // transcript via the hook's systemMessage field, where it renders as real
 // markdown. A header line (timestamp + over-budget diagnostic) leads,
-// followed by one section order (Drivers/Constraints -> Context -> Chains
-// -> Contributions [+ provisional-trend sparkline] -> Consequences [+
-// tool-call-velocity sparkline]), one validateStatusData check. toolTally
+// followed by one section order (Context -> Contributions -> Consequences),
+// one validateStatusData check. toolTally
 // is pre-formatted (formatToolTally)
 // and, when non-empty, appended to only the LAST Consequence shown -- the
 // currently-active goal's own line, not every Consequence still visible
@@ -834,26 +583,11 @@ func validateStatusData(d statusdata.StatusData) error {
 // read) -- render() itself never reads that file; main() decides whether
 // this render gets a tally at all and hands it in pre-formatted, keeping
 // render() a pure function of its arguments like every other section here.
-func render(d statusdata.StatusData, trend trendSeries, toolTally string) (string, error) {
+func render(d statusdata.StatusData, toolTally string) (string, error) {
 	if err := validateStatusData(d); err != nil {
 		return "", err
 	}
 	var b strings.Builder
-
-	drivers := d.Drivers
-	if len(drivers) > maxStandingFactors {
-		drivers = drivers[len(drivers)-maxStandingFactors:]
-	}
-	constraints := d.Constraints
-	if len(constraints) > maxStandingFactors {
-		constraints = constraints[len(constraints)-maxStandingFactors:]
-	}
-	if len(drivers) > 0 {
-		fmt.Fprintf(&b, "- ↑ %s\n", joinTruncated(drivers, maxStandingFactors, maxStandingFactorWords))
-	}
-	if len(constraints) > 0 {
-		fmt.Fprintf(&b, "- ↓ %s\n", joinTruncated(constraints, maxStandingFactors, maxStandingFactorWords))
-	}
 
 	context := d.Context
 	if len(context) > maxContextLines {
@@ -863,30 +597,6 @@ func render(d statusdata.StatusData, trend trendSeries, toolTally string) (strin
 		fmt.Fprintf(&b, "- ☑ %s\n", truncateWords(line, maxLineWords))
 	}
 
-	for _, c := range cappedChains(d) {
-		if c.Label != "" {
-			fmt.Fprintf(&b, "- ⛓ %s\n", truncateWords(c.Label, maxLineWords))
-		}
-		for i, step := range c.Steps {
-			step = truncateWords(step, maxLineWords)
-			connector := "├─"
-			switch i {
-			case 0:
-				connector = "┌─"
-			case len(c.Steps) - 1:
-				connector = "└─"
-			}
-			// Leading "- " is load-bearing, not decoration: without a list
-			// marker, CommonMark treats an indented non-blank line right
-			// after a list item as a lazy-continuation of THAT item's own
-			// paragraph, not a new one -- a compliant renderer would fold
-			// every step into the chain label's own bullet (or the
-			// previous section's, if there's no label) instead of showing
-			// one flowchart node per line.
-			fmt.Fprintf(&b, "- %s %s\n", connector, step)
-		}
-	}
-
 	contributions := cappedContributions(d)
 	if len(contributions) > 0 {
 		b.WriteString("\n**Contributions**\n")
@@ -894,9 +604,6 @@ func render(d statusdata.StatusData, trend trendSeries, toolTally string) (strin
 			fmt.Fprintf(&b, "- %s %s\n", statusGlyph(c.Durability), truncateWords(c.Decision, maxLineWords))
 			fmt.Fprintf(&b, "  - ↑ %s\n", joinTruncated(c.Pushing, maxFactorsPerList, maxLineWords))
 			fmt.Fprintf(&b, "  - ↓ %s\n", joinTruncated(c.Constraining, maxFactorsPerList, maxLineWords))
-		}
-		if len(trend.ratio) >= minSparkPoints {
-			fmt.Fprintf(&b, "\n`provisional trend %s %.0f%%`\n", sparkline(trend.ratio), trend.ratio[len(trend.ratio)-1]*100)
 		}
 	}
 
@@ -921,14 +628,6 @@ func render(d statusdata.StatusData, trend trendSeries, toolTally string) (strin
 				fmt.Fprintf(&b, "- ☐ %s%s\n", truncateWordsCharCap(c.Next, maxLineWords, nextCharCap), tally)
 			}
 			fmt.Fprintf(&b, "  ↳ %s\n", truncateWords(c.LeadsTo, maxLineWords))
-		}
-		if len(trend.calls) >= minSparkPoints {
-			latest := trend.calls[len(trend.calls)-1]
-			word := "calls"
-			if latest == 1 {
-				word = "call"
-			}
-			fmt.Fprintf(&b, "\n`tool-call velocity %s %.0f %s`\n", sparkline(trend.calls), latest, word)
 		}
 	}
 
@@ -1038,7 +737,6 @@ func main() {
 	// status-tool-count.sh writes the same literal relative path.
 	var toolTally string
 	var tc toolCount
-	var haveTally bool
 	if len(d.Consequences) > 0 {
 		now := time.Now().Unix()
 		goal := d.Consequences[len(d.Consequences)-1].Next
@@ -1050,39 +748,10 @@ func main() {
 		d = expireStaleConsequence(d, tc)
 		if len(d.Consequences) > 0 {
 			toolTally = formatToolTally(tc.Count, now-tc.Since)
-			haveTally = true
 		}
 	}
 
-	// History only applies when writing a real status.txt -- stdout has no
-	// stable sibling path to derive status-history.jsonl from, and a
-	// stdout-only call is typically a preview/dry-run, not a real tick worth
-	// recording. ratio and calls are each independently nil when this render
-	// has nothing to say about that metric (no Contributions for ratio, no
-	// live tally for calls) -- appendHistory skips the point only if BOTH
-	// are nil, so status-fallback.sh's stub (neither) still appends
-	// nothing, but a render with only one of the two still gets that one
-	// metric recorded, not silently dropped for lacking the other.
-	var trend trendSeries
-	if *out != "" {
-		var ratio *float64
-		if r, ok := provisionalRatio(d.Contributions); ok {
-			ratio = &r
-		}
-		var calls *int
-		if haveTally {
-			calls = &tc.Count
-		}
-		hpath := historyPath(*out)
-		if err := appendHistory(hpath, ratio, calls); err != nil {
-			fmt.Fprintf(os.Stderr, "render-status: append history: %v\n", err)
-		}
-		if pts, err := readHistory(hpath); err == nil {
-			trend = trendSeries{ratio: ratioSeries(pts), calls: callsSeries(pts)}
-		}
-	}
-
-	rendered, err := render(d, trend, toolTally)
+	rendered, err := render(d, toolTally)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "render-status: %v\n", err)
 		os.Exit(1)

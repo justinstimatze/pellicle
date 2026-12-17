@@ -78,8 +78,7 @@ has_real_content() {
 # this file's own header for why "current" can't be a turn-boundary
 # check). Falls through to the same synthetic git facts used when
 # status-input.json is genuinely empty if render-status also rejects it as
-# invalid (a Contribution missing pushing/constraining, a Chain with too
-# few steps) -- render-status's own validation exits 1 on that, and under
+# invalid (a Contribution missing pushing/constraining) -- render-status's own validation exits 1 on that, and under
 # `set -e` a bare call on its own would abort this whole script before the
 # systemMessage below ever runs, silently skipping this turn's transcript
 # entry instead of showing something. Testing it as an `if` condition
