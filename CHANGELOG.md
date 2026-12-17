@@ -5,6 +5,36 @@ Versions come from `git describe --tags` (see `Makefile`).
 
 ## [Unreleased]
 
+### Fixed
+
+- The Stop hook no longer rewrites `status-input.json` every turn. It now
+  changes the file only when a section is over its cap, keeps fields it does
+  not know, leaves empty lists as `[]`, keeps the file's permissions and
+  symlink, and no longer deletes a next action that has only expired from the
+  report.
+- A hung `git` can no longer stall the end of a turn: the Stop hook gives git
+  2 seconds and then shows the report without git facts.
+- `pellicle values set` gives up with a clear error after about 10 seconds
+  instead of waiting forever on another writer, and refuses to rename a value
+  to a name already in the list.
+- `injected.jsonl` no longer grows without limit; past about 1 MB the oldest
+  half is dropped.
+- Plugin: proposals are saved readable only by you (directory `0700`, files
+  `0600`), and the plugin finds `pellicle` in `$GOBIN` as well as on PATH and
+  in `~/go/bin`.
+- `pellicle install` warns about a temporary build only for a `go run` or
+  `go test` binary, not for any binary under the temp directory.
+
+### Changed
+
+- `pellicle status render` with no arguments at a terminal reads
+  `status-input.json` and writes `status.txt` in the current directory.
+- Plugin: the model that checks your corrections is now the `proposalModel`
+  option (default unchanged), and the option text says plainly that proposals
+  store your typed message and the previous reply as plain text and that
+  nothing reads them yet.
+- README: a Getting started section, how to cite a value, and the pane keys.
+
 ## [0.1.0] - 2026-12-16
 
 First release.

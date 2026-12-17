@@ -181,7 +181,7 @@ func TestStatusAndHookDispatch(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	var out, errb bytes.Buffer
-	if code := run([]string{"status", "render", "-init"}, nil, &out, &errb, time.Now()); code != 0 || !strings.Contains(out.String(), "pellicle status render -out status.txt") {
+	if code := run([]string{"status", "render", "-init"}, nil, &out, &errb, time.Now()); code != 0 || !strings.Contains(out.String(), "then run: pellicle status render") {
 		t.Fatalf("-init %d: %s %s", code, out.String(), errb.String())
 	}
 	if code := run([]string{"status", "render", "-init"}, nil, &out, &errb, time.Now()); code != 1 {

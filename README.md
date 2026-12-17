@@ -38,17 +38,43 @@ removes only entries whose command is exactly what `install` writes. Both
 `install` and `uninstall` keep a timestamped backup, and all three take
 `--settings FILE`.
 
-To opt a project in, run `pellicle status render -init` inside it. That writes
-a starter `status-input.json` (add it, `status.txt` and
-`.pellicle-tool-count.json` to `.gitignore`). Hooks do nothing in a directory without that
-file.
+Hooks do nothing in a directory without a `status-input.json`.
+
+## Getting started
+
+```
+pellicle install
+cd your-project
+pellicle status render -init    # writes a starter status-input.json
+```
+
+Add `status-input.json`, `status.txt` and `.pellicle-tool-count.json` to the
+project's `.gitignore`. The starter holds `REPLACE ME` lines: replace them with
+real content (see Content model), or leave that to Claude, whose prompt hook
+reminds it to refresh the file each turn. Then `pellicle status render` reads
+`status-input.json` and writes `status.txt` in the current directory; the Stop
+hook does the same at the end of every turn.
+
+Create a first value (see Standing values) by piping a change to
+`pellicle values set`:
+
+```
+echo '{"add":{"name":"Simple over rigor","weight":3,"rule":"Build the simplest useful version first.","over":"polish","unless":"I ask for an audit"}}' | pellicle values set
+```
+
+The next session starts with that value injected. When a decision rests on
+it, Claude cites it as the first `↑` or `↓` line of the contribution in the
+form `<value name>: took X over Y`, for example
+`Simple over rigor: took the one-line fix over the refactor`. Only the first
+`↑` and first `↓` factor of a contribution show, so the citation goes first.
 
 ## What you see each turn
 
 `pellicle hook stop` re-renders `status.txt` from `status-input.json`, which
 Claude rewrites during the turn, and shows it once as the hook's
 `systemMessage`. With no content yet, the report is git facts (branch,
-uncommitted count, last commit).
+uncommitted count, last commit); if git does not answer within 2 seconds the
+report leaves them out.
 
 ## Content model
 
@@ -73,14 +99,15 @@ uncommitted count, last commit).
 | `↳` | `leads_to` |
 
 The report keeps the newest 6 `context` lines, 3 `contributions` and 2
-`consequences` (`pellicle status render` prunes the file to match) and cuts
+`consequences` (when a section is over its cap, `pellicle status render` cuts the file to the
+newest entries and keeps every other field as you wrote it) and cuts
 each field at 20 words with a trailing `…`. `pellicle status lint [-path FILE]`
 reports fields over budget and cited values that do not exist, exiting 1 if any.
 
 The newest consequence carries a tally of tool calls and elapsed time since it
 was set (`— 4 calls, 38s`), counted by `pellicle hook tool-count` in
 `.pellicle-tool-count.json` and reset when `next` changes. After 25 calls the
-consequence is dropped from the report.
+consequence is hidden from the report (it stays in the file).
 
 `risky: true` marks a `next` action as high-stakes. If `risky_command` is also
 set to a literal substring of one shell command (such as `"push --force"`),
@@ -102,8 +129,9 @@ else `~/.local/share/pellicle/values.json`:
 ```
 
 `weight` is 1-5: 5 holds unless the person says otherwise, 3 is the default,
-1-2 only break ties. `pellicle values inject` (the SessionStart hook) hands
-the list to Claude with instructions to cite a value as the first `↑` or `↓`
+1-2 only break ties. `pellicle values inject` (the SessionStart hook) reads the
+hook's JSON (`session_id`, `cwd`) on stdin, so by hand run
+`echo '{}' | pellicle values inject`. It hands the list to Claude with instructions to cite a value as the first `↑` or `↓`
 line of the contribution that rests on it.
 
 - `pellicle values list [--json]` prints the list and its set id (a hash of
@@ -111,8 +139,10 @@ line of the contribution that rests on it.
 - `pellicle values set` is the one writer. It reads a change as JSON on stdin:
   `changes` (`name`, `weight`), `add`, `edit` (`name`, `rename`, `rule`,
   `over`, `unless`) and `remove`, all by name. It applies the change under a
-  lock with an atomic rename, refuses a file that does not parse, and prints
-  what it did with the new set id.
+  lock with an atomic rename (giving up with an error after about 10 seconds if
+  another writer holds the lock), refuses a file that does not parse, refuses a
+  rename onto a name already in the list, and prints what it did with the new
+  set id.
 - Delegation: Claude passes a delegated agent only the values that bear on
   the task, verbatim with the set id; values received from another agent can
   only make it more careful.
@@ -125,16 +155,17 @@ session and delegated agent receives it in the same words.
 
 A Claude Code plugin in `plugin/` shows your standing values beside the chat
 and lets Claude change them when you ask. It needs the `pellicle` binary on
-PATH or in `~/go/bin`.
+PATH, in `$GOBIN` or in `~/go/bin`.
 
 ```
 /plugin marketplace add justinstimatze/pellicle
 /plugin install pellicle@pellicle
 ```
 
-- `/values` opens a read-only pane: up and down move, detail shows a value's
-  rule and condition. It reads the list with `pellicle values list --json`
-  and never writes.
+- `/values` opens a read-only pane. Focus it with `ctrl+x` then `tab`; `j`
+  moves down, `k` up, and `i` toggles detail (the selected value's rule and
+  condition). It reads the list with `pellicle values list --json` and never
+  writes.
 - Claude gets a tool, `mcp__pellicle__set`, that sends your requested change
   to `pellicle values set` and reports what was done and any names it could
   not find. Ask in plain words ("hold simple over rigor less firmly").
@@ -142,7 +173,11 @@ PATH or in `~/go/bin`.
   screen at install or in `/config`). When on, each message you type is sent,
   with the previous reply and your values list, to a model to check whether
   it corrects how your values were weighed. A match is saved as a JSON file in
-  `proposals/` beside the values file. Your values are never changed by it.
+  `proposals/` beside the values file (directory `0700`, files `0600`). A
+  proposal stores your typed message and the previous reply as plain text,
+  and nothing reads these files yet. Your values are never changed by it.
+- Option `proposalModel` (default `claude-sonnet-5-5`): the model that does
+  that check.
 
 ## Hooks
 
@@ -172,4 +207,7 @@ is missing.
 | file `off` beside the values file | `values inject` does nothing while it exists. |
 | `STALE_MINUTES` | Age in minutes before `hook prompt` nudges (default 7). |
 
-`values inject` logs each injection to `injected.jsonl` beside the values file.
+`values inject` appends one line per injection to `injected.jsonl` beside the
+values file: the time, the session id and the working directory. It is a
+local record of which sessions received the values, is never sent anywhere,
+and is kept under about 1 MB by dropping its oldest half.

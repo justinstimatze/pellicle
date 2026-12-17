@@ -756,7 +756,7 @@ func TestRenderNoArgsAtTerminalUsesDefaultFiles(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
-	defer tty.Close()
+	defer func() { _ = tty.Close() }()
 	var out strings.Builder
 	if code := Main(nil, tty, &out, io.Discard); code != 0 {
 		t.Fatalf("exit %d", code)

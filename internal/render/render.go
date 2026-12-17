@@ -534,7 +534,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if err := os.WriteFile(path, []byte(initTemplate), 0o644); err != nil {
 			return fail("write %s: %v", path, err)
 		}
-		_, _ = fmt.Fprintf(stdout, "wrote %s -- fill in real content, then render with: pellicle status render -out status.txt %s\n", path, path)
+		_, _ = fmt.Fprintf(stdout, "wrote %s -- replace the REPLACE ME lines with real content, then run: pellicle status render\n", path)
 		return 0
 	}
 
