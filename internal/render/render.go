@@ -94,9 +94,7 @@ func sanitizeStatusData(d statusdata.StatusData) statusdata.StatusData {
 	return d
 }
 
-// capStatusData keeps only the newest entries render would show, so Main can
-// write the same view back to status-input.json and the file never grows
-// past what the report displays.
+// capStatusData keeps only the newest entries render would show.
 func capStatusData(d statusdata.StatusData) statusdata.StatusData {
 	if len(d.Context) > maxContextLines {
 		d.Context = d.Context[len(d.Context)-maxContextLines:]
@@ -110,17 +108,81 @@ func capStatusData(d statusdata.StatusData) statusdata.StatusData {
 	return d
 }
 
-// marshalPrunedInput serializes d in status-input.json's own shape, without
-// HTML escaping so "<", ">" and "&" stay readable in the file.
-func marshalPrunedInput(d statusdata.StatusData) ([]byte, error) {
+// pruneInput cuts the context, contributions and consequences arrays of the
+// status-input.json document in raw down to the entries render shows, and
+// reports whether it cut anything. It edits the raw JSON values: every
+// top-level key and every field of every kept entry survives as written,
+// key order is kept, and an empty array stays "[]". When nothing exceeds a
+// cap it returns raw unchanged.
+func pruneInput(raw []byte) ([]byte, bool, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false, fmt.Errorf("not a JSON object")
+	}
+	var keys []string
+	vals := map[string]json.RawMessage{}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return nil, false, err
+		}
+		key, _ := kt.(string)
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, false, err
+		}
+		if _, dup := vals[key]; !dup {
+			keys = append(keys, key)
+		}
+		vals[key] = v
+	}
+	caps := map[string]int{"context": maxContextLines, "contributions": maxContributions, "consequences": maxConsequences}
+	changed := false
+	for key, limit := range caps {
+		var items []json.RawMessage
+		if json.Unmarshal(vals[key], &items) != nil || len(items) <= limit {
+			continue
+		}
+		b, err := marshalNoEscape(items[len(items)-limit:])
+		if err != nil {
+			return nil, false, err
+		}
+		vals[key] = b
+		changed = true
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, k := range keys {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		kb, _ := marshalNoEscape(k)
+		buf.Write(kb)
+		buf.WriteByte(':')
+		buf.Write(vals[k])
+	}
+	buf.WriteByte('}')
+	var out bytes.Buffer
+	if err := json.Indent(&out, buf.Bytes(), "", "  "); err != nil {
+		return nil, false, err
+	}
+	out.WriteByte('\n')
+	return out.Bytes(), true, nil
+}
+
+// marshalNoEscape marshals v without HTML escaping so "<", ">" and "&" stay
+// readable in the file.
+func marshalNoEscape(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(d); err != nil {
+	if err := enc.Encode(v); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
 // toolCount is the sidecar `pellicle hook tool-count` increments on every
@@ -137,9 +199,9 @@ type toolCount struct {
 // is dropped from the report. 25 is a first guess, not a measured value.
 const expireAfterCalls = 25
 
-// expireStaleConsequence drops the newest Consequence once tc's tally
-// crosses expireAfterCalls, so a goal that has sat that long stops showing
-// as current. The tally only counts when tc.Goal matches that Consequence's
+// expireStaleConsequence hides the newest Consequence from the view once tc's
+// tally crosses expireAfterCalls, so a goal that has sat that long stops
+// showing as current. The input file keeps it. The tally only counts when tc.Goal matches that Consequence's
 // next text; loadToolTally guarantees that by resetting on a changed goal.
 func expireStaleConsequence(d statusdata.StatusData, tc toolCount) statusdata.StatusData {
 	if len(d.Consequences) == 0 {
@@ -184,9 +246,16 @@ func writeToolCount(path string, tc toolCount) error {
 }
 
 // atomicWriteFile writes data to path through a temp file in the same
-// directory and a rename, so a reader never sees a partial write. The rename
-// also replaces a symlink at path instead of writing through it.
+// directory and a rename, so a reader never sees a partial write. A symlink
+// at path is followed, so the real file is replaced and the link stays. An
+// existing file keeps its mode; perm applies only to a new file.
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	if fi, err := os.Stat(path); err == nil {
+		perm = fi.Mode().Perm()
+	}
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp*")
 	if err != nil {
@@ -472,8 +541,16 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var raw []byte
 	var err error
 	var inputPath string
+	outPath := *out
 	if rest := fs.Args(); len(rest) > 0 {
 		inputPath = rest[0]
+		raw, err = os.ReadFile(inputPath)
+	} else if isTerminal(stdin) {
+		// Run by hand with nothing piped in: the obvious command works.
+		inputPath = "status-input.json"
+		if outPath == "" {
+			outPath = "status.txt"
+		}
 		raw, err = os.ReadFile(inputPath)
 	} else {
 		raw, err = io.ReadAll(stdin)
@@ -513,24 +590,42 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail("%v", err)
 	}
 
-	if *out == "" {
+	if outPath == "" {
 		_, _ = fmt.Fprint(stdout, rendered)
 		return 0
 	}
-	if err := atomicWriteFile(*out, []byte(rendered), 0o644); err != nil {
-		return fail("write %s: %v", *out, err)
+	if err := atomicWriteFile(outPath, []byte(rendered), 0o644); err != nil {
+		return fail("write %s: %v", outPath, err)
+	}
+	if *out == "" {
+		_, _ = fmt.Fprintf(stdout, "wrote %s\n", outPath)
 	}
 
-	// Write the capped view back to the input file so it matches the report.
-	// Only for a real file path: stdin input has nothing to write back to.
+	// Cut the input file down to the entries the report shows, but only when
+	// a cap actually removed some, and only for a real file path: stdin has
+	// nothing to write back to. Fields render does not know are kept, and an
+	// entry hidden only by expiry stays in the file.
 	if inputPath != "" {
-		pruned, err := marshalPrunedInput(d)
+		pruned, changed, err := pruneInput(raw)
 		if err != nil {
-			return fail("marshal pruned %s: %v", inputPath, err)
+			return fail("prune %s: %v", inputPath, err)
 		}
-		if err := atomicWriteFile(inputPath, pruned, 0o644); err != nil {
-			return fail("write pruned %s: %v", inputPath, err)
+		if changed {
+			if err := atomicWriteFile(inputPath, pruned, 0o644); err != nil {
+				return fail("write pruned %s: %v", inputPath, err)
+			}
 		}
 	}
 	return 0
+}
+
+// isTerminal reports whether r is a terminal (or other character device)
+// rather than a pipe or file.
+func isTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }

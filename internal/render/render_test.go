@@ -3,6 +3,7 @@ package render
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -638,29 +639,131 @@ func TestCapStatusDataLeavesShortDataUntouched(t *testing.T) {
 	}
 }
 
-func TestMarshalPrunedInputKeepsPunctuationLiteral(t *testing.T) {
-	d := statusdata.StatusData{
-		Context: []string{"a -> b, and words<=N, and a & b"},
-	}
-	got, err := marshalPrunedInput(d)
-	if err != nil {
-		t.Fatal(err)
+func TestPruneInputKeepsPunctuationLiteral(t *testing.T) {
+	in := `{"context":["a -> b & c <= d","2","3","4","5","6","7"]}`
+	got, changed, err := pruneInput([]byte(in))
+	if err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
 	}
 	s := string(got)
 	for _, esc := range []string{"\\u003c", "\\u003e", "\\u0026"} {
 		if strings.Contains(s, esc) {
-			t.Errorf("marshalPrunedInput HTML-escaped ordinary punctuation (found %s): %s", esc, s)
+			t.Errorf("HTML-escaped punctuation (found %s): %s", esc, s)
 		}
 	}
-	if !strings.Contains(s, "a -> b, and words<=N, and a & b") {
-		t.Errorf("marshalPrunedInput did not preserve the literal punctuation: %s", s)
+}
+
+// renderIn runs Main on a status-input.json written into a fresh directory
+// and returns the directory.
+func renderIn(t *testing.T, input string) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile("status-input.json", []byte(input), 0o640); err != nil {
+		t.Fatal(err)
 	}
-	var roundTrip statusdata.StatusData
-	if err := json.Unmarshal(got, &roundTrip); err != nil {
-		t.Fatalf("marshalPrunedInput produced invalid JSON: %v", err)
+	var stderr strings.Builder
+	if code := Main([]string{"-out", "status.txt", "status-input.json"}, nil, io.Discard, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if roundTrip.Context[0] != d.Context[0] {
-		t.Errorf("round trip changed content: got %q, want %q", roundTrip.Context[0], d.Context[0])
+	return dir
+}
+
+func TestRenderLeavesInputAloneWhenNoCapRemovedAnything(t *testing.T) {
+	in := `{"context":["a"],   "x_unknown": {"k": 1},"contributions":[],"consequences":[]}`
+	dir := renderIn(t, in)
+	b, _ := os.ReadFile(filepath.Join(dir, "status-input.json"))
+	if string(b) != in {
+		t.Errorf("input was rewritten:\n%s", b)
+	}
+}
+
+func TestRenderPruneKeepsUnknownFieldsAndEmptyArrays(t *testing.T) {
+	in := `{"note":"mine","context":["1","2","3","4","5","6","7","8"],"contributions":[],` +
+		`"consequences":[{"next":"n","leads_to":"l","extra":{"a":1}}],"tail":[1,2]}`
+	dir := renderIn(t, in)
+	b, _ := os.ReadFile(filepath.Join(dir, "status-input.json"))
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if string(got["note"]) != `"mine"` || len(got["tail"]) == 0 {
+		t.Errorf("top-level unknown fields lost: %s", b)
+	}
+	if strings.Contains(string(b), `"1"`) || !strings.Contains(string(b), `"8"`) {
+		t.Errorf("context not cut to the newest: %s", b)
+	}
+	if !strings.Contains(string(b), `"contributions": []`) || strings.Contains(string(b), "null") {
+		t.Errorf("empty array changed: %s", b)
+	}
+	if !strings.Contains(string(b), `"extra"`) {
+		t.Errorf("per-entry unknown field lost: %s", b)
+	}
+	if strings.Index(string(b), `"note"`) > strings.Index(string(b), `"context"`) {
+		t.Errorf("key order changed: %s", b)
+	}
+}
+
+func TestRenderKeepsExpiredConsequenceInFileButHidesIt(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	in := `{"context":["a"],"consequences":[{"next":"old goal","leads_to":"x"}]}`
+	_ = os.WriteFile("status-input.json", []byte(in), 0o644)
+	tc, _ := json.Marshal(toolCount{Goal: "old goal", Count: expireAfterCalls + 5, Since: 1})
+	_ = os.WriteFile(toolCountFile, tc, 0o644)
+	if code := Main([]string{"-out", "status.txt", "status-input.json"}, nil, io.Discard, io.Discard); code != 0 {
+		t.Fatal(code)
+	}
+	st, _ := os.ReadFile("status.txt")
+	if strings.Contains(string(st), "old goal") {
+		t.Errorf("expired consequence still in view: %s", st)
+	}
+	b, _ := os.ReadFile("status-input.json")
+	if string(b) != in {
+		t.Errorf("file changed: %s", b)
+	}
+}
+
+func TestRenderPruneWritesThroughSymlinkKeepingMode(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	real := filepath.Join(dir, "real.json")
+	_ = os.WriteFile(real, []byte(`{"context":["1","2","3","4","5","6","7"]}`), 0o640)
+	if err := os.Symlink(real, "status-input.json"); err != nil {
+		t.Skip(err)
+	}
+	if code := Main([]string{"-out", "status.txt", "status-input.json"}, nil, io.Discard, io.Discard); code != 0 {
+		t.Fatal(code)
+	}
+	if fi, err := os.Lstat("status-input.json"); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("symlink replaced: %v", err)
+	}
+	fi, _ := os.Stat(real)
+	if fi.Mode().Perm() != 0o640 {
+		t.Errorf("mode %v, want 0640", fi.Mode().Perm())
+	}
+	b, _ := os.ReadFile(real)
+	if strings.Contains(string(b), `"1"`) {
+		t.Errorf("target not pruned: %s", b)
+	}
+}
+
+func TestRenderNoArgsAtTerminalUsesDefaultFiles(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	_ = os.WriteFile("status-input.json", []byte(`{"context":["hello there"]}`), 0o644)
+	tty, err := os.Open("/dev/null") // a character device, like a terminal
+	if err != nil {
+		t.Skip(err)
+	}
+	defer tty.Close()
+	var out strings.Builder
+	if code := Main(nil, tty, &out, io.Discard); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	st, _ := os.ReadFile("status.txt")
+	if !strings.Contains(string(st), "hello there") {
+		t.Errorf("status.txt = %q", st)
 	}
 }
 

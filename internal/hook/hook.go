@@ -7,6 +7,7 @@ package hook
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -128,14 +129,27 @@ func hasRealContent(path string) bool {
 	return len(d.Context)+len(d.Contributions)+len(d.Consequences) > 0
 }
 
+// gitTimeout bounds all git calls of one Stop hook run, so a hung git (a
+// stalled network mount, a lock) cannot hold up the end of a turn.
+var gitTimeout = 2 * time.Second
+
 // gitSummary builds status data from facts that are always available:
-// branch, uncommitted count, and the last commit's subject and age.
+// branch, uncommitted count, and the last commit's subject and age. When git
+// does not answer within gitTimeout, the git facts are left out.
 func gitSummary(cwd string, now time.Time) statusdata.StatusData {
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
 	git := func(args ...string) (string, bool) {
-		b, err := exec.Command("git", append([]string{"-C", cwd}, args...)...).Output()
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", cwd}, args...)...)
+		// A git child that outlives the kill must not keep the pipe open.
+		cmd.WaitDelay = 200 * time.Millisecond
+		b, err := cmd.Output()
 		return strings.TrimSpace(string(b)), err == nil
 	}
 	branch, ok := git("rev-parse", "--abbrev-ref", "HEAD")
+	if ctx.Err() != nil {
+		return statusdata.StatusData{Context: []string{fmt.Sprintf("git did not answer, %s", now.Format("15:04:05"))}}
+	}
 	if !ok || branch == "" {
 		branch = "no-git"
 	}
@@ -143,12 +157,17 @@ func gitSummary(cwd string, now time.Time) statusdata.StatusData {
 	if porcelain, _ := git("status", "--porcelain"); porcelain != "" {
 		changed = len(strings.Split(porcelain, "\n"))
 	}
-	ctx := []string{fmt.Sprintf("%s, %d uncommitted, %s", branch, changed, now.Format("15:04:05"))}
-	if subject, _ := git("log", "-1", "--format=%s"); subject != "" {
-		age, _ := git("log", "-1", "--format=%cr")
-		ctx = append(ctx, fmt.Sprintf("last commit: %s (%s)", subject, age))
+	line := fmt.Sprintf("%s, %d uncommitted, %s", branch, changed, now.Format("15:04:05"))
+	subject, _ := git("log", "-1", "--format=%s")
+	age, _ := git("log", "-1", "--format=%cr")
+	if ctx.Err() != nil {
+		return statusdata.StatusData{Context: []string{fmt.Sprintf("git did not answer, %s", now.Format("15:04:05"))}}
 	}
-	return statusdata.StatusData{Context: ctx}
+	ctxLines := []string{line}
+	if subject != "" {
+		ctxLines = append(ctxLines, fmt.Sprintf("last commit: %s (%s)", subject, age))
+	}
+	return statusdata.StatusData{Context: ctxLines}
 }
 
 // prompt is the UserPromptSubmit hook: it nudges Claude to refresh

@@ -329,6 +329,44 @@ func TestStopPrunesInputAndDoesNotPrintOnRenderFailureWithoutStatus(t *testing.T
 	}
 }
 
+func TestStopKeepsUnknownFieldsAndExpiredConsequence(t *testing.T) {
+	in := `{"my_notes":"keep","context":["a"],"contributions":[],"consequences":[{"next":"old goal","leads_to":"x","owner":"me"}]}`
+	dir := project(t, in)
+	tc := `{"goal":"old goal","count":99,"since":1}`
+	if err := os.WriteFile(filepath.Join(dir, countFileName), []byte(tc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := run(t, "stop", `{}`)
+	if strings.Contains(got, "old goal") {
+		t.Errorf("expired consequence shown: %q", got)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, statusInputName))
+	if string(b) != in {
+		t.Errorf("input rewritten: %s", b)
+	}
+}
+
+func TestStopGitTimeoutRendersWithoutGitFacts(t *testing.T) {
+	project(t, `{}`)
+	bin := t.TempDir()
+	// A git that hangs, with a child that keeps the output pipe open.
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	old := gitTimeout
+	gitTimeout = 300 * time.Millisecond
+	defer func() { gitTimeout = old }()
+	start := time.Now()
+	got := run(t, "stop", `{}`)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("stop took %v with a hung git", d)
+	}
+	if !strings.Contains(got, "systemMessage") || strings.Contains(got, "uncommitted") {
+		t.Errorf("want a report without git facts, got %q", got)
+	}
+}
+
 func execGit(dir string, args ...string) *exec.Cmd {
 	c := exec.Command("git", args...)
 	c.Dir = dir
