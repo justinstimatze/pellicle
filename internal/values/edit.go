@@ -70,6 +70,10 @@ func Apply(items []Item, c Change) ([]Item, Result) {
 			r.Missed = append(r.Missed, e.Name)
 			continue
 		}
+		if j := find(e.Rename); e.Rename != "" && j >= 0 && j != i {
+			r.Missed = append(r.Missed, e.Rename+" (rename refused: already in the list)")
+			continue
+		}
 		x := &out[i]
 		was := x.Name
 		if e.Rename != "" {

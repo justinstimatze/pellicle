@@ -199,3 +199,43 @@ func TestStatusAndHookDispatch(t *testing.T) {
 		t.Fatalf("unknown hook %d", code)
 	}
 }
+
+func TestInjectLogStaysBounded(t *testing.T) {
+	p := setup(t)
+	logPath := filepath.Join(filepath.Dir(p), "injected.jsonl")
+	var big bytes.Buffer
+	for i := 0; big.Len() < 3*maxLogBytes; i++ {
+		big.WriteString(`{"at":"t","session":"old-` + strings.Repeat("x", 90) + `","cwd":"/c"}` + "\n")
+	}
+	if err := os.WriteFile(logPath, big.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	injectFor(t, p, "", "/home/x/proj")
+	fi, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() > maxLogBytes {
+		t.Errorf("log is %d bytes, want at most %d", fi.Size(), maxLogBytes)
+	}
+	log, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(log), `"session":"s1"`) {
+		t.Errorf("newest line lost")
+	}
+	if !strings.HasPrefix(string(log), "{") {
+		t.Errorf("log does not start at a line boundary: %.20q", log)
+	}
+}
+
+func TestIsGoBuildPath(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/tmp/go-build123/b001/exe/pellicle": true,
+		"/tmp/pellicle-test/pellicle":        false,
+		"/home/u/go/bin/pellicle":            false,
+		"/var/tmp/x/go-build9/pellicle":      true,
+	} {
+		if got := isGoBuildPath(path); got != want {
+			t.Errorf("isGoBuildPath(%q) = %v, want %v", path, got, want)
+		}
+	}
+}

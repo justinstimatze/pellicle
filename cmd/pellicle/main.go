@@ -16,10 +16,12 @@
 // Injection is skipped while a file named "off" sits beside it, and for any
 // working directory containing one of the colon-separated substrings in
 // $PELLICLE_VALUES_SKIP. Each injection appends a line to injected.jsonl
-// beside the values file.
+// beside the values file (time, session id and working directory; the file is
+// kept under about 1 MB by dropping its oldest half).
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -118,7 +120,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, now time.Time
 		}
 		_ = json.NewEncoder(stdout).Encode(r)
 		if len(r.Done) == 0 && len(r.Missed) > 0 {
-			_, _ = fmt.Fprintln(stderr, "pellicle: nothing changed; no value named", strings.Join(r.Missed, ", "))
+			_, _ = fmt.Fprintln(stderr, "pellicle: nothing changed; not applied:", strings.Join(r.Missed, ", "))
 			return 1
 		}
 	case len(args) >= 2 && args[0] == "status" && args[1] == "render":
@@ -168,7 +170,9 @@ func inject(in io.Reader, out io.Writer, path, skip string, now time.Time) error
 	if err != nil || len(items) == 0 {
 		return err
 	}
-	if f, err := os.OpenFile(filepath.Join(dir, "injected.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+	logPath := filepath.Join(dir, "injected.jsonl")
+	trimLog(logPath, maxLogBytes)
+	if f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		line, _ := json.Marshal(map[string]string{"at": now.Format(time.RFC3339), "session": h.SessionID, "cwd": h.CWD})
 		_, _ = f.Write(append(line, '\n'))
 		_ = f.Close()
@@ -179,6 +183,57 @@ func inject(in io.Reader, out io.Writer, path, skip string, now time.Time) error
 			"additionalContext": values.Inject(items),
 		},
 	})
+}
+
+// maxLogBytes is the size past which injected.jsonl is cut to its newest half.
+const maxLogBytes = 1 << 20
+
+// trimLog keeps the file at path bounded: over limit bytes, it keeps the
+// newest limit/2 bytes, starting at a line boundary. Failures are ignored; the log is
+// only a local record.
+func trimLog(path string, limit int64) {
+	fi, err := os.Stat(path)
+	if err != nil || fi.Size() <= limit {
+		return
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	if keep := int(limit / 2); len(b) > keep {
+		b = b[len(b)-keep:]
+	}
+	if i := bytes.IndexByte(b, '\n'); i >= 0 {
+		b = b[i+1:]
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".injected-*.jsonl")
+	if err != nil {
+		return
+	}
+	_, werr := tmp.Write(b)
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(tmp.Name(), 0o600)
+	}
+	if werr == nil {
+		werr = os.Rename(tmp.Name(), path)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp.Name())
+	}
+}
+
+// isGoBuildPath reports whether bin sits in a go-build directory, where
+// `go run` and `go test` put their binaries.
+func isGoBuildPath(bin string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(bin), "/") {
+		if strings.HasPrefix(part, "go-build") {
+			return true
+		}
+	}
+	return false
 }
 
 // settingsCmd runs install, uninstall or doctor against Claude Code's user
@@ -207,7 +262,7 @@ func settingsCmd(name string, args []string, stdout, stderr io.Writer, now time.
 	if err != nil {
 		return fail(err)
 	}
-	if name != "doctor" && (strings.Contains(bin, "go-build") || strings.HasPrefix(bin, os.TempDir())) {
+	if name != "doctor" && isGoBuildPath(bin) {
 		_, _ = fmt.Fprintf(stderr, "pellicle: warning: %s is a temporary build; run `make install` and use the installed binary, or the hooks will point at nothing\n", bin)
 	}
 	want := install.Hooks(bin)

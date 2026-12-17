@@ -99,3 +99,14 @@ func TestUpdateKeepsEntriesItCannotUse(t *testing.T) {
 		t.Fatalf("on disk %+v", all)
 	}
 }
+
+func TestApplyRefusesRenameToExistingName(t *testing.T) {
+	items := []Item{{Name: "Simple", Weight: 3, Rule: "r"}, {Name: "Pilot", Weight: 2, Rule: "p"}}
+	out, r := Apply(items, Change{Edit: []Edit{{Name: "Pilot", Rename: "simple"}, {Name: "Simple", Rename: "SIMPLE"}}})
+	if out[1].Name != "Pilot" {
+		t.Errorf("renamed onto an existing name: %+v", out)
+	}
+	if len(r.Missed) != 1 || out[0].Name != "SIMPLE" {
+		t.Errorf("missed %v, items %+v", r.Missed, out)
+	}
+}
