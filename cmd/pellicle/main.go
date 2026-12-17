@@ -4,6 +4,7 @@
 //	pellicle values inject   SessionStart hook: reads the hook's JSON on stdin,
 //	                         prints the values as additionalContext
 //	pellicle values list     prints the values; --json for other tools
+//	pellicle values set      applies a JSON change from stdin under a lock
 //
 // The values file is $PELLICLE_VALUES, else $XDG_DATA_HOME/pellicle/values.json.
 // Injection is skipped while a file named "off" sits beside it, and for any
@@ -39,40 +40,60 @@ func buildVersion() string {
 	return version
 }
 
-const usage = "usage: pellicle values inject|list [--json]\n       pellicle --version\n"
+const usage = "usage: pellicle values inject|list [--json]|set\n       pellicle --version\n"
 
-func main() {
-	args := os.Args[1:]
+func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, time.Now())) }
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer, now time.Time) int {
 	switch {
 	case len(args) == 1 && (args[0] == "--version" || args[0] == "-v"):
-		fmt.Println(buildVersion())
+		_, _ = fmt.Fprintln(stdout, buildVersion())
 	case len(args) == 2 && args[0] == "values" && args[1] == "inject":
-		if err := inject(os.Stdin, os.Stdout, values.Path(), os.Getenv("PELLICLE_VALUES_SKIP"), time.Now()); err != nil {
+		if err := inject(stdin, stdout, values.Path(), os.Getenv("PELLICLE_VALUES_SKIP"), now); err != nil {
 			// A SessionStart hook must never block a session: report and exit 0.
-			fmt.Fprintln(os.Stderr, "pellicle:", err)
+			_, _ = fmt.Fprintln(stderr, "pellicle:", err)
 		}
 	case (len(args) == 2 || len(args) == 3 && args[2] == "--json") && args[0] == "values" && args[1] == "list":
 		items, err := values.Load(values.Path())
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "pellicle:", err)
-			os.Exit(1)
+			_, _ = fmt.Fprintln(stderr, "pellicle:", err)
+			return 1
 		}
 		if len(args) == 3 {
 			if items == nil {
 				items = []values.Item{}
 			}
-			_ = json.NewEncoder(os.Stdout).Encode(values.File{Version: 1, SetID: values.SetID(items), Items: items})
-			return
+			_ = json.NewEncoder(stdout).Encode(values.File{Version: 1, SetID: values.SetID(items), Items: items})
+			return 0
 		}
 		if len(items) == 0 {
-			fmt.Println("no values in", values.Path())
-			return
+			_, _ = fmt.Fprintln(stdout, "no values in", values.Path())
+			return 0
 		}
-		fmt.Println(strings.TrimPrefix(values.Inject(items), values.Preamble+"\n"))
+		_, _ = fmt.Fprintln(stdout, strings.TrimPrefix(values.Inject(items), values.Preamble+"\n"))
+	case len(args) == 2 && args[0] == "values" && args[1] == "set":
+		// The one writer: reads a change as JSON on stdin ({"changes":[{name,weight}],
+		// "add":{...},"edit":[{name,rename,rule,over,unless}],"remove":[names]}),
+		// applies it under a lock, prints what it did and the list after it.
+		var c values.Change
+		if err := json.NewDecoder(stdin).Decode(&c); err != nil {
+			_, _ = fmt.Fprintln(stderr, "pellicle: change must be JSON:", err)
+			return 2
+		}
+		r, err := values.Update(values.Path(), c)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "pellicle:", err)
+			return 1
+		}
+		if r.Items == nil {
+			r.Items = []values.Item{}
+		}
+		_ = json.NewEncoder(stdout).Encode(r)
 	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		_, _ = fmt.Fprint(stderr, usage)
+		return 2
 	}
+	return 0
 }
 
 type hookInput struct {
