@@ -35,8 +35,10 @@ pellicle doctor
 `status-*.sh` script, or missing, checks that the values file parses, and
 exits 1 if anything is missing or broken. `pellicle uninstall [--dry-run]`
 removes only entries whose command is exactly what `install` writes. Both
-`install` and `uninstall` keep a timestamped backup, and all three take
-`--settings FILE`.
+`install` and `uninstall` keep a timestamped backup beside the settings file
+(`uninstall` leaves its backup there too), and all three take `--settings FILE`.
+Start a new Claude Code session after installing: hooks and values load at
+session start. `pellicle help` (also `-h`, `--help`) lists every command.
 
 Hooks do nothing in a directory without a `status-input.json`.
 
@@ -48,10 +50,24 @@ cd your-project
 pellicle status render -init    # writes a starter status-input.json
 ```
 
-Add `status-input.json`, `status.txt` and `.pellicle-tool-count.json` to the
-project's `.gitignore`. The starter holds `REPLACE ME` lines: replace them with
-real content (see Content model), or leave that to Claude, whose prompt hook
-reminds it to refresh the file each turn. Then `pellicle status render` reads
+Add these to the project's `.gitignore` (the last three are leftovers of
+atomic writes and the tally lock):
+
+```
+status-input.json
+status.txt
+status-input.json.tmp*
+status.txt.tmp*
+.pellicle-tool-count.json*
+```
+
+The starter holds `REPLACE ME` lines, and `pellicle status render` and the
+Stop hook refuse the file until every one is replaced with real content (see
+Content model); `pellicle status lint` says which. Or leave that to Claude,
+whose prompt hook reminds it of the schema and to refresh the file each turn.
+All sessions in one project share `status-input.json`, `status.txt` and the
+tally; the last writer wins, and the tally is approximate under parallel
+subagents. Then `pellicle status render` reads
 `status-input.json` and writes `status.txt` in the current directory; the Stop
 hook does the same at the end of every turn.
 
@@ -102,7 +118,11 @@ The report keeps the newest 6 `context` lines, 3 `contributions` and 2
 `consequences` (when a section is over its cap, `pellicle status render` cuts the file to the
 newest entries and keeps every other field as you wrote it) and cuts
 each field at 20 words with a trailing `…`. `pellicle status lint [-path FILE]`
-reports fields over budget and cited values that do not exist, exiting 1 if any.
+reports errors (what render refuses: an empty `pushing` or `constraining`, a
+bad `durability`, leftover `REPLACE ME` text) and warnings (fields over budget,
+cited values that do not exist), exiting 1 if there is either. When render
+refuses the file at the end of a turn, the report falls back to git facts with
+one extra line saying why.
 
 The newest consequence carries a tally of tool calls and elapsed time since it
 was set (`— 4 calls, 38s`), counted by `pellicle hook tool-count` in
@@ -190,8 +210,8 @@ the installed binary by absolute path.
 | `Stop` | `pellicle hook stop` | Re-renders `status.txt` and shows it as `systemMessage`. |
 | `UserPromptSubmit` | `pellicle hook prompt` | Reminds Claude to refresh `status.txt` once it is older than `STALE_MINUTES`. |
 | `PreToolUse` (`Bash`) | `pellicle hook bash-gate` | Asks for confirmation on the command a risky consequence names. |
-| `PostToolUse` | `pellicle hook tool-count` | Increments the tool-call count. |
-| `PostToolUse` (`Edit\|Write`) | `pellicle hook content-gate` | After an edit to `status-input.json`, tells Claude which fields are over budget or cite an unknown value. Never blocks. |
+| `PostToolUse` | `pellicle hook tool-count` | Increments the tool-call count (under a short lock; skipped, not waited for, if the lock stays busy). |
+| `PostToolUse` (`Edit\|Write`) | `pellicle hook content-gate` | After an edit to `status-input.json`, tells Claude what render will refuse and which fields are over budget or cite an unknown value. Never blocks. |
 
 No hook fails or blocks a turn: an internal error ends in no output and exit
 0, and every hook but `values inject` exits at once where `status-input.json`
@@ -203,9 +223,15 @@ is missing.
 |---|---|
 | `PELLICLE_VALUES` | Path of the values file. |
 | `XDG_DATA_HOME` | Base directory for the default values path. |
-| `PELLICLE_VALUES_SKIP` | Colon-separated substrings; `values inject` does nothing in a working directory containing one. |
+| `PELLICLE_VALUES_SKIP` | Colon-separated substrings; `values inject` does nothing in a working directory containing one. With `PELLICLE_ALL_PROJECTS=1` the status hooks skip those directories too. |
+| `PELLICLE_ALL_PROJECTS` | Set to `1` to run the status report in every project: where `status-input.json` is missing, `hook prompt` asks Claude to create it. Default off. |
 | file `off` beside the values file | `values inject` does nothing while it exists. |
 | `STALE_MINUTES` | Age in minutes before `hook prompt` nudges (default 7). |
+
+With `PELLICLE_ALL_PROJECTS=1`, every project gets `status-input.json`,
+`status.txt` and the tally files, so put them in your global gitignore
+(`git config core.excludesFile`). The other hooks stay silent in a project until
+the file exists.
 
 `values inject` appends one line per injection to `injected.jsonl` beside the
 values file: the time, the session id and the working directory. It is a

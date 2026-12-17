@@ -5,6 +5,39 @@ Versions come from `git describe --tags` (see `Makefile`).
 
 ## [Unreleased]
 
+### Fixed
+
+- When `status-input.json` could not be rendered (an empty `constraining`, a
+  bad `durability`, leftover `-init` text, or invalid JSON), the end-of-turn
+  report showed only git facts with no reason. It now adds a line such as
+  `status-input.json not rendered: contributions[0].constraining is empty`.
+- `pellicle status lint` and `pellicle status render` disagreed about what
+  was wrong. One validator now backs both and the content-gate hook: lint
+  reports errors (render refuses the file) and warnings (over budget, bad
+  value citation), and the hook tells Claude about both right after it edits
+  `status-input.json`.
+- The tool-call tally no longer loses increments when hooks run in parallel
+  (40 simultaneous calls count 40). A busy lock is skipped after about a
+  second, never waited on.
+- Plugin: with capture on, an existing `proposals/` directory and its files
+  (written readable by others by v0.1.0) are made `0700` and `0600` at
+  session start.
+- `pellicle help`, `-h`, `--help` and unknown commands print the full usage.
+- Docs: `SECURITY.md` matches the hook count and exit behaviour; the README
+  covers shared status files, `.gitignore` leftovers and restarting Claude Code
+  after install.
+
+### Changed
+
+- `pellicle hook prompt` now includes a one-line schema reminder (keys and
+  the `<value name>: took X over Y` citation form), and the `-init` starter
+  text says what each line should hold. `pellicle status lint` on an
+  unedited starter now reports errors.
+- New `PELLICLE_ALL_PROJECTS=1` switch (off by default): the status report
+  runs in every project, and `hook prompt` asks Claude to create a missing
+  `status-input.json`. `PELLICLE_VALUES_SKIP` then also skips the status
+  hooks in matching directories.
+
 ## [0.1.1] - 2026-12-16
 
 ### Fixed
