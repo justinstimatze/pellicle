@@ -43,37 +43,25 @@ jobs:
         run: go test -race ./...
 
       - name: go build
-        run: |
-          go build -o /tmp/render-status ./cmd/render-status
+        run: go build -o /tmp/pellicle ./cmd/pellicle
 
-      # ubuntu-latest ships shellcheck preinstalled -- no separate install
-      # step needed.
-      - name: shellcheck
-        run: shellcheck ./*.sh
-
-      # Regression test for a real bug a pressure-test panel found and
-      # reproduced: `make install` alone used to leave the five status-*.sh
-      # hooks (registered straight from this checkout, per README) pointed
-      # at a repo-local render-status binary that `install` never built,
-      # so every hook failed silently behind its own `2>/dev/null || true`.
-      # This runs the actual install target in a clean checkout and then
-      # actually fires a hook, the same way Claude Code would, instead of
-      # only checking that the Makefile parses.
+      # Install, check and uninstall against a throwaway settings file, then
+      # fire the Stop hook the way Claude Code would.
       - name: install smoke test
         run: |
-          make install
-          test -x ./render-status
+          export HOME="$(mktemp -d)" PELLICLE_VALUES="$(mktemp -d)/values.json"
+          bin=/tmp/pellicle
+          "$bin" install
+          "$bin" doctor
+          "$bin" uninstall
+          if "$bin" doctor; then echo "doctor passed after uninstall" >&2; exit 1; fi
           tmp="$(mktemp -d)"
           cd "$tmp"
           git init -q .
           echo '{"context":["ci smoke test"],"contributions":[],"consequences":[]}' > status-input.json
-          out="$(echo '{}' | "$GITHUB_WORKSPACE/status-fallback.sh")"
+          out="$(echo '{}' | "$bin" hook stop)"
           test -f status.txt
-          # status-fallback.sh's own header comment calls this load-bearing:
-          # exactly one JSON object on stdout, or the Stop hook's own JSON
-          # parsing breaks. Checks line count directly (jq alone would
-          # happily process multiple concatenated JSON values without
-          # erroring, which wouldn't catch a stray second line).
+          # Exactly one JSON object on stdout, or the Stop hook's own JSON
+          # parsing breaks.
           test "$(printf '%s\n' "$out" | wc -l)" -eq 1
-          printf '%s\n' "$out" | jq -e '.systemMessage | length > 0' >/dev/null
           printf '%s\n' "$out" | jq -e '.systemMessage | contains("ci smoke test")' >/dev/null

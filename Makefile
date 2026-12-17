@@ -6,27 +6,13 @@ LDFLAGS := -X main.version=$(VERSION)
 
 .PHONY: install build test version
 
-# install depends on build: the five status-*.sh hooks are registered
-# straight from this repo checkout (see README's "Wiring it up"), never
-# copied anywhere by this target, and each one self-locates render-status
-# relative to its OWN script path -- i.e. this checkout, not $GOBIN. `make
-# install` alone used to leave that repo-local ./render-status missing on
-# a fresh clone (`make build` was a separate, undocumented-as-required
-# step), so every hook failed with "No such file or directory", silently,
-# behind the `2>/dev/null || true` every registration uses -- caught by an
-# adversarial pressure-test panel reproducing it end to end. Depending on
-# build here means `make install` alone always leaves a fresh binary at
-# the path the hooks actually resolve.
-install: build
-	go install -ldflags "$(LDFLAGS)" ./cmd/render-status
-	go install -ldflags "$(LDFLAGS)" ./cmd/lint-content
+# install puts the one pellicle binary in $GOBIN; every hook is
+# `pellicle hook <name>`, wired by `pellicle install`.
+install:
 	go install -ldflags "$(LDFLAGS)" ./cmd/pellicle
 
-# Build local ./render-status and ./lint-content binaries with the version
-# baked in.
+# Build a local ./pellicle with the version baked in.
 build:
-	go build -ldflags "$(LDFLAGS)" -o render-status ./cmd/render-status
-	go build -ldflags "$(LDFLAGS)" -o lint-content ./cmd/lint-content
 	go build -ldflags "$(LDFLAGS)" -o pellicle ./cmd/pellicle
 
 test:

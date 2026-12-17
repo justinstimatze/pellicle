@@ -2,15 +2,15 @@
 
 ## Scope
 
-Two of this project's five hooks (`status-tool-count.sh`, and
-`status-risk-gate.sh` if you choose to register it) run with an empty or
+Two of this project's five hooks (`pellicle hook tool-count`, and
+`pellicle hook bash-gate` if you choose to register it) run with an empty or
 `Bash` matcher, which means they fire on *every* matching tool call in
 *every* Claude Code session on the machine — not just projects that have
 adopted pellicle. Each one is written to no-op immediately (missing
-`status-input.json`, missing `jq`, any parse failure) in a project that
+`status-input.json`, any parse failure) in a project that
 hasn't opted in, so the realistic report here is "this hook does something
 in a project it shouldn't," not "this hook is slow everywhere." See each
-script's own header comment for its specific blast-radius reasoning.
+hook's own doc comment in `internal/hook/hook.go` for its specific blast-radius reasoning.
 
 ## Reporting
 

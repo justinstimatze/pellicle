@@ -1,7 +1,5 @@
 .env
-/render-status
 /pellicle
-/lint-content
 /status.txt
 /status-input.json
 /.pellicle-tool-count.json

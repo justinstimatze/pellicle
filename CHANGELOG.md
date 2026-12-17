@@ -8,8 +8,24 @@ version constant.
 
 No tagged release yet. Everything below is on `main`.
 
+### Changed
+
+- One binary. `render-status` is `pellicle status render` (same flags,
+  including `-init` and `-out`; its `-version` is `pellicle --version`) and
+  `lint-content` is `pellicle status lint`. The five hooks are
+  `pellicle hook stop|prompt|bash-gate|tool-count|content-gate`, ported to Go
+  with the same output; each exits 0 with no output on any internal error.
+  The reminder now names `pellicle status render` in its text.
+- `pellicle install` writes `pellicle hook <name>` commands using the absolute
+  path of the installed binary, with no `--dir` and no checkout. An existing
+  entry counts as present if it names the `hook <name>` form or the old
+  script, so hand-wrapped installs are left alone.
+
 ### Removed
 
+- `cmd/render-status`, `cmd/lint-content` and the `status-*.sh` scripts, and
+  the `jq` dependency of the hooks. Settings that still call the scripts keep
+  working only while the checkout exists; `pellicle doctor` shows them.
 - The provisional-trend and tool-call-velocity sparklines, the
   `status-history.jsonl` history behind them, the Drivers/Constraints
   standing-factor lines and Chains. Old `status-input.json` files that still
@@ -18,6 +34,11 @@ No tagged release yet. Everything below is on `main`.
 
 ### Added
 
+- `pellicle doctor`: lists each of the six hooks as wired, wired through an old
+  script (with its path and whether the file exists) or missing, checks the
+  values file parses, and exits 1 if anything is missing or broken.
+- `pellicle uninstall [--dry-run]`: removes only entries whose command is
+  exactly what `install` writes, with a backup.
 - `pellicle values inject|list [--json]`: an optional SessionStart hook that
   injects a person's standing tradeoffs (what wins over what, when it does
   not hold, firmness 1-5) with a content-hash set id, and tells Claude to
