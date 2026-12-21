@@ -15,7 +15,7 @@
       "type": "string",
       "title": "Model for checking corrections",
       "description": "The model that checks your messages when capture is on.",
-      "default": "claude-sonnet-5-5"
+      "default": "claude-sonnet-5-6"
     }
   }
 }

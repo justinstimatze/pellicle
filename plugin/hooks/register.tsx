@@ -154,7 +154,7 @@ const TOOL = {
 
 export const register: Register = (on, options) => {
   const isCapturing = options.captureCorrections === true
-  const model = typeof options.proposalModel === 'string' && options.proposalModel.trim() !== '' ? options.proposalModel.trim() : 'claude-sonnet-5-5'
+  const model = typeof options.proposalModel === 'string' && options.proposalModel.trim() !== '' ? options.proposalModel.trim() : 'claude-sonnet-5-6'
   let isPerson = false
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'values', description: 'Show your standing values beside the chat' })
