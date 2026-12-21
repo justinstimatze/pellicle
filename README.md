@@ -223,7 +223,7 @@ PATH, in `$GOBIN` or in `~/go/bin`.
   `proposals/` beside the values file (directory `0700`, files `0600`). A
   proposal stores your typed message and the previous reply as plain text,
   and nothing reads these files yet. Your values are never changed by it.
-- Option `proposalModel` (default `claude-sonnet-5-5`): the model that does
+- Option `proposalModel` (default `claude-sonnet-5-6`): the model that does
   that check.
 
 ## Hooks

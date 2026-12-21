@@ -154,7 +154,7 @@ test('with capture on, a correction is saved only as a proposal beside the value
   expect(paths[0]!.startsWith('/data/pellicle/proposals/')).toBe(true)
   expect(writes[paths[0]!]).toContain('it is a draft')
   expect(pel.sets).toBe(0)
-  expect(models).toEqual(['claude-sonnet-5-5'])
+  expect(models).toEqual(['claude-sonnet-5-6'])
 })
 
 test('the model for checking corrections is an option', { options: { captureCorrections: true, proposalModel: 'claude-haiku-5' } }, async ($, on) => {
