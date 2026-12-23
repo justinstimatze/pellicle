@@ -4,10 +4,12 @@ package testenv
 
 import "os"
 
-// vars are every environment variable pellicle reads, plus the XDG ones that
+// vars are every environment variable pellicle reads (CLAUDE_PROJECT_DIR is
+// Claude Code's, set when tests run from a hook), plus the XDG ones that
 // move its default paths and git's config lookup.
 var vars = []string{
 	"PELLICLE_ALL_PROJECTS", "PELLICLE_VALUES_SKIP", "PELLICLE_VALUES", "STALE_MINUTES",
+	"CLAUDE_PROJECT_DIR",
 	"XDG_DATA_HOME", "XDG_CONFIG_HOME",
 }
 

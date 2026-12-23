@@ -249,8 +249,8 @@ the installed binary by absolute path.
 No hook fails or blocks a turn: an internal error ends in no output and exit
 0. Every hook reads its input with a 2-second deadline. Where `status-input.json`
 is missing, `stop`, `bash-gate`, `tool-count` and `content-gate` exit at once,
-and so does `prompt` unless `PELLICLE_ALL_PROJECTS=1` is set, when it asks
-Claude to create the file. `values inject` runs everywhere except the
+and so does `prompt` unless `PELLICLE_ALL_PROJECTS=1` is set and the project
+directory has a `.git`, when it asks Claude to create the file. `values inject` runs everywhere except the
 directories it is told to skip.
 
 ## Configuration
@@ -260,21 +260,24 @@ directories it is told to skip.
 | `PELLICLE_VALUES` | Path of the values file. |
 | `XDG_DATA_HOME` | Base directory for the default values path. |
 | `PELLICLE_VALUES_SKIP` | Colon-separated substrings; `values inject` does nothing in a project directory containing one. With `PELLICLE_ALL_PROJECTS=1` the status hooks skip those directories too. |
-| `PELLICLE_ALL_PROJECTS` | Set to `1` to run the status report in every project: where `status-input.json` is missing, `hook prompt` asks Claude to create it. Default off. |
+| `PELLICLE_ALL_PROJECTS` | Set to `1` to run the status report in every git checkout: where the project directory has a `.git` but no `status-input.json`, `hook prompt` asks Claude to create it. Default off. |
 | file `off` beside the values file | `values inject` does nothing while it exists. |
 | `STALE_MINUTES` | Age in minutes before `hook prompt` nudges (default 7). |
 
-With `PELLICLE_ALL_PROJECTS=1`, every project gets `status-input.json`,
+With `PELLICLE_ALL_PROJECTS=1`, every git checkout gets `status-input.json`,
 `status.txt` and the tally files, so put them in your global gitignore
 (`git config core.excludesFile`). The other hooks stay silent in a project until
-the file exists.
+the file exists. In a folder without its own `.git`, or a subfolder of a
+checkout, nothing asks; create the file yourself to turn the report on there.
 
 The project directory is the one named by `session_root_dir` in the hook's
 input: the folder the session works from, which stays the same when a shell
 `cd` moves the working directory and follows `/cd` or a worktree move. Claude
-Code versions that do not send the field (2.1.357 and older) leave pellicle
-on the hook's working directory, so there a session that has `cd`'d into a
-subdirectory stops updating its report until it returns.
+Code versions that do not send the field (2.1.357 and older) still set
+`$CLAUDE_PROJECT_DIR` for hooks, which a shell `cd` does not move either, so
+pellicle uses that next, and the hook's working directory last. On those
+versions the report stays with the folder the session started in after `/cd`
+or a worktree move.
 
 `values inject` appends one line per injection to `injected.jsonl` beside the
 values file: the time, the session id, the working directory and, when Claude Code

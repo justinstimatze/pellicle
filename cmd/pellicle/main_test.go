@@ -390,6 +390,18 @@ func TestInjectSkipListMatchesSessionRootDirWhenPresent(t *testing.T) {
 		t.Errorf("relative root, cwd on the skip list: injected %s", got)
 	}
 	log, _ := os.ReadFile(filepath.Join(filepath.Dir(p), "injected.jsonl"))
+	// CLAUDE_PROJECT_DIR sits between the two.
+	work := filepath.Join(t.TempDir(), "work", "repo")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_PROJECT_DIR", work)
+	if got := in("/home/x/proj", ""); got != "" {
+		t.Errorf("CLAUDE_PROJECT_DIR on the skip list, cwd not: injected %s", got)
+	}
+	if got := in("/home/x/proj", "/home/x/proj"); got == "" {
+		t.Error("root did not win over CLAUDE_PROJECT_DIR")
+	}
 	lines := strings.Split(strings.TrimSpace(string(log)), "\n")
 	if len(lines) != 2 || !strings.Contains(lines[0], `"session_root_dir":"/home/x/proj"`) || !strings.Contains(lines[0], `"cwd":"/home/x/work/repo"`) || strings.Contains(lines[1], "session_root_dir") {
 		t.Errorf("log: %s", log)

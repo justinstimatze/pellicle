@@ -12,8 +12,14 @@ Versions come from `git describe --tags` (see `Makefile`).
   Code sends it, and `values inject` matches `PELLICLE_VALUES_SKIP` against
   it. A shell `cd` into a subdirectory no longer makes a session lose its
   report. Without the field (Claude Code 2.1.357 and older), or when it is
-  not an absolute path to a directory, the working directory decides as
-  before. Every hook now reads its stdin to find the field.
+  not an absolute path to a directory, `$CLAUDE_PROJECT_DIR` is used on the
+  same terms, and the working directory only after that. In those versions
+  the report stays with the starting folder after `/cd` or a worktree move.
+  Every hook now reads its stdin to find the field.
+- With `PELLICLE_ALL_PROJECTS=1`, `hook prompt` asks Claude to create
+  `status-input.json` only where the project directory holds a `.git`. It
+  used to ask on every prompt in any folder, including one that only holds
+  other projects.
 - `injected.jsonl` records `session_root_dir` when present.
 
 ### Added

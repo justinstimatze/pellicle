@@ -9,10 +9,12 @@ bash-gate` (every `Bash` call) and `pellicle hook content-gate` (every `Edit`
 or `Write`). `values inject` (session start), `hook prompt` (every prompt) and
 `hook stop` (every turn) run too. Every hook except `values inject` returns at
 once, with no output and exit 0, when the project directory (the hook
-input's `session_root_dir`, else the working directory) has no
+input's `session_root_dir`, else `$CLAUDE_PROJECT_DIR`, else the working
+directory) has no
 `status-input.json` (or, with `PELLICLE_ALL_PROJECTS=1`, is on the
 `PELLICLE_VALUES_SKIP` list); the exception is `hook prompt` with
-`PELLICLE_ALL_PROJECTS=1`, which asks Claude to create the file. Hooks exit 0 on any internal error so they never block a
+`PELLICLE_ALL_PROJECTS=1`, which asks Claude to create the file in a git
+checkout. Hooks exit 0 on any internal error so they never block a
 turn; the exception is an unknown hook name, which exits 1. The realistic
 report is therefore "this hook does something in a project it shouldn't," not
 "this hook is slow everywhere." See each hook's doc comment in
