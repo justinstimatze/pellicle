@@ -429,6 +429,13 @@ func TestToolCountSkipsWhenLockStaysHeld(t *testing.T) {
 	}
 }
 
+func gitDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAllProjectsSwitch(t *testing.T) {
 	prompt := func() string { return run(t, "prompt", "") }
 	// Off: a project without status-input.json stays silent.
@@ -436,8 +443,31 @@ func TestAllProjectsSwitch(t *testing.T) {
 	if got := prompt(); got != "" {
 		t.Fatalf("switch off printed %q", got)
 	}
-	// On: the prompt hook asks Claude to create the file, with the schema.
+	// On, but not a git checkout (a folder of projects): still silent, also
+	// when a parent is one.
 	t.Setenv("PELLICLE_ALL_PROJECTS", "1")
+	if got := prompt(); got != "" {
+		t.Errorf("not a checkout, printed %q", got)
+	}
+	parent := project(t, "")
+	gitDir(t, parent)
+	nested := filepath.Join(parent, "nested")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(nested)
+	if got := prompt(); got != "" {
+		t.Errorf("below a checkout, printed %q", got)
+	}
+	// A worktree has a .git file, not a directory.
+	if err := os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := prompt(); got == "" {
+		t.Error("worktree: silent")
+	}
+	// In a checkout it asks Claude to create the file, with the schema.
+	gitDir(t, project(t, ""))
 	got := prompt()
 	for _, w := range []string{"no status-input.json", "Create it with real content", `<value name>: took X over Y`} {
 		if !strings.Contains(got, w) {
@@ -455,6 +485,7 @@ func TestAllProjectsSwitch(t *testing.T) {
 	}
 	// A skipped directory is silent even with the switch on.
 	dir := project(t, "")
+	gitDir(t, dir)
 	t.Setenv("PELLICLE_VALUES_SKIP", "nothing:"+filepath.Base(dir))
 	if got := prompt(); got != "" {
 		t.Errorf("skipped dir printed %q", got)

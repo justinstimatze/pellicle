@@ -170,11 +170,15 @@ type hookInput struct {
 }
 
 // project is the directory the skip list is matched against: the session's
-// root when Claude Code sends one (it does not move on a shell `cd`), else
-// the working directory.
+// root when Claude Code sends one, else CLAUDE_PROJECT_DIR when it is an
+// absolute path to a directory (neither moves on a shell `cd`), else the
+// working directory.
 func (h hookInput) project() string {
 	if filepath.IsAbs(h.Root) {
 		return h.Root
+	}
+	if dir := os.Getenv("CLAUDE_PROJECT_DIR"); hook.IsAbsDir(dir) {
+		return dir
 	}
 	return h.CWD
 }
@@ -354,7 +358,7 @@ const nextSteps = `
 Next:
   1. Start a new Claude Code session: hooks and values load at session start.
   2. Opt a project in with ` + "`pellicle status render -init`" + ` in its directory,
-     or set PELLICLE_ALL_PROJECTS=1 to run the status report in every project.
+     or set PELLICLE_ALL_PROJECTS=1 to run the status report in every git checkout.
   3. Create a first value with ` + "`pellicle values set`" + ` (the README has an example).
 `
 

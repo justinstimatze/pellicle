@@ -89,7 +89,7 @@ func TestSessionRootDirKeysEveryHookOnTheRoot(t *testing.T) {
 	}
 }
 
-// Without the field (Claude Code 2.1.357 and older) the working directory
+// Without the field or CLAUDE_PROJECT_DIR the working directory
 // decides, as it always has: silent in a subdirectory, active in the root.
 func TestNoSessionRootDirFallsBackToWorkingDirectory(t *testing.T) {
 	root, sub := rootAndSub(t)
@@ -112,6 +112,38 @@ func TestNoSessionRootDirFallsBackToWorkingDirectory(t *testing.T) {
 	run(t, "tool-count", input(t, root, "", nil))
 	if !exists(filepath.Join(root, countFileName)) {
 		t.Error("tool-count did not count in the working directory")
+	}
+}
+
+// Claude Code 2.1.357 sends no field but sets CLAUDE_PROJECT_DIR, which a
+// shell `cd` leaves alone: every hook acts on it from a subdirectory.
+func TestClaudeProjectDirKeysEveryHookOnTheRoot(t *testing.T) {
+	root, sub := rootAndSub(t)
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	t.Setenv("STALE_MINUTES", "0")
+
+	run(t, "tool-count", input(t, sub, "", nil))
+	if b, err := os.ReadFile(filepath.Join(root, countFileName)); err != nil || !strings.Contains(string(b), `"count":1`) {
+		t.Errorf("tally not in the root: %q %v", b, err)
+	}
+	if got := run(t, "bash-gate", input(t, sub, "", map[string]string{"command": "git push --force"})); !strings.Contains(got, `"permissionDecision":"ask"`) {
+		t.Errorf("bash-gate: %q", got)
+	}
+	if got := run(t, "prompt", input(t, sub, "", nil)); !strings.Contains(got, "status.txt hasn't been refreshed") {
+		t.Errorf("prompt: %q", got)
+	}
+	if got := run(t, "stop", input(t, sub, "", nil)); !strings.Contains(got, "systemMessage") {
+		t.Errorf("stop: %q", got)
+	}
+	bad := filepath.Join(root, statusInputName)
+	if err := os.WriteFile(bad, []byte(`{nope`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, "content-gate", input(t, sub, "", map[string]string{"file_path": bad})); !strings.Contains(got, "pellicle status lint") {
+		t.Errorf("content-gate: %q", got)
+	}
+	if got := ls(t, sub); len(got) != 0 {
+		t.Errorf("files written in the subdirectory: %v", got)
 	}
 }
 
@@ -171,6 +203,32 @@ func TestProjectDir(t *testing.T) {
 		{"not json", `nope`, cwd},
 	}
 	for _, c := range cases {
+		if got := projectDir([]byte(c.in)); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestProjectDirOrder(t *testing.T) {
+	cwd := project(t, "")
+	root, env := t.TempDir(), t.TempDir()
+	file := filepath.Join(env, "a-file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	field := func(dir string) string { return `{"session_root_dir":"` + dir + `"}` }
+	for _, c := range []struct{ name, in, env, want string }{
+		{"field wins over env", field(root), env, root},
+		{"env when no field", `{}`, env, env},
+		{"env when no input", ``, env, env},
+		{"env when the field is gone", field(filepath.Join(root, "gone")), env, env},
+		{"env cleaned", `{}`, env + "/", env},
+		{"env relative", `{}`, ".", cwd},
+		{"env gone", `{}`, filepath.Join(env, "gone"), cwd},
+		{"env a file", `{}`, file, cwd},
+		{"env empty", `{}`, "", cwd},
+	} {
+		t.Setenv("CLAUDE_PROJECT_DIR", c.env)
 		if got := projectDir([]byte(c.in)); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}

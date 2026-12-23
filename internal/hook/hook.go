@@ -2,8 +2,8 @@
 // Each reads the hook's JSON on stdin and writes the hook output on stdout.
 // None can fail: any internal error (or panic) ends in no output and exit 0,
 // so a hook never blocks a session. Hooks only act in a project that has
-// opted in by having a status-input.json in its project directory: the
-// session's root when Claude Code names it, else the working directory.
+// opted in by having a status-input.json in its project directory (see
+// projectDir).
 package hook
 
 import (
@@ -78,15 +78,18 @@ func Run(name string, stdin io.Reader, stdout io.Writer) (known bool) {
 // the folder the session works from there; it stays put when a shell `cd`
 // moves `cwd`, and follows /cd and a worktree move. It is used when it is an
 // absolute path to a directory. Otherwise (an older Claude Code, no input, a
-// path that is gone) the hook's own working directory is used, as before the
-// field existed. Empty means neither could be found.
+// path that is gone) CLAUDE_PROJECT_DIR is used on the same terms: Claude Code
+// sets it for every hook, and a shell `cd` does not move it either. Without
+// both, the hook's own working directory is used, as before the
+// field existed. Empty means none could be found.
 func projectDir(input []byte) string {
 	var in struct {
 		Root string `json:"session_root_dir"`
 	}
-	if json.Unmarshal(input, &in) == nil && filepath.IsAbs(in.Root) {
-		if fi, err := os.Stat(in.Root); err == nil && fi.IsDir() {
-			return filepath.Clean(in.Root)
+	_ = json.Unmarshal(input, &in) // no field: Root stays empty
+	for _, dir := range []string{in.Root, os.Getenv("CLAUDE_PROJECT_DIR")} {
+		if IsAbsDir(dir) {
+			return filepath.Clean(dir)
 		}
 	}
 	cwd, err := os.Getwd()
@@ -96,9 +99,26 @@ func projectDir(input []byte) string {
 	return cwd
 }
 
+// IsAbsDir reports whether path is an absolute path to an existing directory.
+func IsAbsDir(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	fi, err := os.Stat(path)
+	return err == nil && fi.IsDir()
+}
+
+// isRepo reports whether dir is the top of a git checkout: it holds a .git
+// directory, or the .git file a worktree or submodule has. Parents are not
+// searched, so a repository at $HOME does not make every folder a project.
+func isRepo(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
 // allProjects is the opt-in switch: with PELLICLE_ALL_PROJECTS=1 the prompt
-// hook asks for a status-input.json in any project, except those whose path
-// contains an entry of PELLICLE_VALUES_SKIP. The other hooks stay silent
+// hook asks for a status-input.json in any git checkout (see isRepo), except
+// those whose path contains an entry of PELLICLE_VALUES_SKIP. The other hooks stay silent
 // until the file exists.
 func allProjects() bool { return os.Getenv("PELLICLE_ALL_PROJECTS") == "1" }
 
@@ -283,7 +303,7 @@ func prompt(_ io.Reader, out io.Writer, cwd string) error {
 		return nil
 	}
 	if !exists(filepath.Join(cwd, statusInputName)) {
-		if !allProjects() {
+		if !allProjects() || !isRepo(cwd) {
 			return nil
 		}
 		msg := "pellicle: this project has no " + statusInputName + ". Create it with real content (a settled fact, a decision, the next step) so the report can show it. " + SchemaReminder
