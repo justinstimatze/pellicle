@@ -60,7 +60,7 @@ var usage = `usage: pellicle values inject         SessionStart hook: inject the
        pellicle values list [--json]  print the values
        pellicle values set            apply a JSON change from stdin
        pellicle values restore        put values.json.bak back as the values file
-       pellicle status render [-out FILE] [-init] [FILE]
+       pellicle status render [-out FILE] [-dir DIR] [-init] [FILE]
        pellicle status lint [-path FILE]
        pellicle hook ` + strings.Join(hook.Names, "|") + `
        pellicle install [--dry-run] [--settings FILE]
@@ -165,7 +165,18 @@ func run(args []string, stdinR io.Reader, stdout, stderr io.Writer, now time.Tim
 
 type hookInput struct {
 	CWD       string `json:"cwd"`
+	Root      string `json:"session_root_dir"`
 	SessionID string `json:"session_id"`
+}
+
+// project is the directory the skip list is matched against: the session's
+// root when Claude Code sends one (it does not move on a shell `cd`), else
+// the working directory.
+func (h hookInput) project() string {
+	if filepath.IsAbs(h.Root) {
+		return h.Root
+	}
+	return h.CWD
 }
 
 func inject(r io.Reader, out io.Writer, path, skip string, now time.Time) error {
@@ -176,7 +187,7 @@ func inject(r io.Reader, out io.Writer, path, skip string, now time.Time) error 
 		return nil
 	}
 	for _, s := range strings.Split(skip, ":") {
-		if s != "" && strings.Contains(h.CWD, s) {
+		if s != "" && strings.Contains(h.project(), s) {
 			return nil
 		}
 	}
@@ -195,7 +206,11 @@ func inject(r io.Reader, out io.Writer, path, skip string, now time.Time) error 
 	logPath := filepath.Join(dir, "injected.jsonl")
 	trimLog(logPath, maxLogBytes)
 	if f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-		line, _ := json.Marshal(map[string]string{"at": now.Format(time.RFC3339), "session": h.SessionID, "cwd": h.CWD})
+		rec := map[string]string{"at": now.Format(time.RFC3339), "session": h.SessionID, "cwd": h.CWD}
+		if h.Root != "" {
+			rec["session_root_dir"] = h.Root
+		}
+		line, _ := json.Marshal(rec)
 		_, _ = f.Write(append(line, '\n'))
 		_ = f.Close()
 	}
@@ -353,9 +368,38 @@ func report(stdout io.Writer, verb string, hooks []install.Hook) {
 	}
 }
 
+// hooksSwitch prints where Claude Code's disableAllHooks setting stands and
+// reports whether it breaks pellicle beyond this project: true in user
+// settings. Off
+// in one project is a warning, since that is a choice a project can make.
+func hooksSwitch(s install.Switch, stdout io.Writer) (broken bool) {
+	const old = "; Claude Code before 2.1.353 lets the project's .claude/settings.json win instead"
+	switch {
+	case s.By == "":
+		_, _ = fmt.Fprintln(stdout, "ok       hooks switch: disableAllHooks is not set")
+	case s.Off && s.User:
+		_, _ = fmt.Fprintf(stdout, "BROKEN   hooks switch: disableAllHooks is true in %s, so no pellicle hook runs in any project", s.By)
+		if s.OldDiff {
+			_, _ = fmt.Fprintf(stdout, " (it wins over %s%s)", strings.Join(s.Loses, ", "), old)
+		}
+		_, _ = fmt.Fprintln(stdout)
+	case s.Off:
+		_, _ = fmt.Fprintf(stdout, "WARNING  hooks switch: disableAllHooks is true in %s, so no pellicle hook runs in this project\n", s.By)
+	case s.OldDiff:
+		_, _ = fmt.Fprintf(stdout, "WARNING  hooks switch: disableAllHooks is false in %s and true in %s; the user setting wins, so hooks run here%s\n", s.By, strings.Join(s.Loses, ", "), old)
+	default:
+		_, _ = fmt.Fprintf(stdout, "ok       hooks switch: disableAllHooks is false in %s\n", s.By)
+	}
+	if s.UserOff && !s.User {
+		// settings.local.json decides here; everywhere else the user file does.
+		_, _ = fmt.Fprintf(stdout, "BROKEN   hooks switch: disableAllHooks is true in %s, so no pellicle hook runs in any project without its own .claude/settings.local.json\n", s.UserFile)
+	}
+	return s.UserOff
+}
+
 // doctor lists each hook as wired, wired through the old script, or missing,
-// and checks the values file parses. It returns 1 if anything is missing or
-// broken.
+// reads the disableAllHooks switch for the directory it runs in, and checks
+// the values file parses. It returns 1 if anything is missing or broken.
 func doctor(settings string, want []install.Hook, stdout, stderr io.Writer) int {
 	states, err := install.Check(settings, want)
 	if err != nil {
@@ -380,6 +424,10 @@ func doctor(settings string, want []install.Hook, stdout, stderr io.Writer) int 
 			bad = true
 			_, _ = fmt.Fprintf(stdout, "MISSING  %-20s %s: run `pellicle install`\n", s.Hook.Name, label)
 		}
+	}
+	cwd, _ := os.Getwd()
+	if hooksSwitch(install.HooksSwitch(settings, cwd), stdout) {
+		bad = true
 	}
 	if items, outside, err := values.Check(values.Path()); err != nil {
 		bad = true

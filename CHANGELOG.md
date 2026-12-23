@@ -5,6 +5,26 @@ Versions come from `git describe --tags` (see `Makefile`).
 
 ## [Unreleased]
 
+### Changed
+
+- The status hooks keep `status-input.json`, `status.txt` and the tally in
+  the directory named by `session_root_dir` in the hook's input when Claude
+  Code sends it, and `values inject` matches `PELLICLE_VALUES_SKIP` against
+  it. A shell `cd` into a subdirectory no longer makes a session lose its
+  report. Without the field (Claude Code 2.1.357 and older), or when it is
+  not an absolute path to a directory, the working directory decides as
+  before. Every hook now reads its stdin to find the field.
+- `injected.jsonl` records `session_root_dir` when present.
+
+### Added
+
+- `pellicle doctor` reports Claude Code's `disableAllHooks` setting across
+  user settings, `.claude/settings.local.json` and `.claude/settings.json`,
+  with the order Claude Code 2.1.353 uses, and exits 1 when user settings
+  turn every hook off.
+- `pellicle status render -dir DIR` names the directory holding the tally
+  file; the Stop hook uses it.
+
 ## [0.1.3] - 2026-12-16
 
 ### Fixed

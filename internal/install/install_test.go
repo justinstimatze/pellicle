@@ -252,3 +252,71 @@ func TestAnotherToolsHookStopIsNotPellicles(t *testing.T) {
 		t.Fatalf("missing %v: want stop missing (other tool's) and prompt present (wrapped pellicle)", names)
 	}
 }
+
+func TestHooksSwitch(t *testing.T) {
+	const on, off = `{"disableAllHooks":false}`, `{"disableAllHooks":true}`
+	cases := []struct {
+		name                 string
+		user, local, project string // file bodies; empty means no file
+		off                  bool
+		by                   string // "user", "local", "project" or ""
+		userOff, oldDiff     bool
+		loses                int
+	}{
+		{name: "nothing set"},
+		{name: "files without the key", user: `{"hooks":{}}`, project: `{}`},
+		{name: "user off", user: off, off: true, by: "user", userOff: true},
+		{name: "user on", user: on, by: "user"},
+		{name: "project off, user silent", project: off, off: true, by: "project"},
+		{name: "user on wins over project off", user: on, project: off, by: "user", oldDiff: true, loses: 1},
+		{name: "user off wins over project on", user: off, project: on, off: true, by: "user", userOff: true, oldDiff: true, loses: 1},
+		{name: "user and project agree", user: off, project: off, off: true, by: "user", userOff: true},
+		{name: "local on wins over user off", user: off, local: on, by: "local", userOff: true, loses: 1},
+		{name: "local off wins over user on", user: on, local: off, off: true, by: "local", loses: 1},
+		{name: "local off wins over both", user: on, local: off, project: on, off: true, by: "local", loses: 2},
+		{name: "not a boolean", user: `{"disableAllHooks":"yes"}`},
+		{name: "does not parse", user: `{nope`, project: off, off: true, by: "project"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home, proj := t.TempDir(), t.TempDir()
+			paths := map[string]string{
+				"user":    filepath.Join(home, "settings.json"),
+				"local":   filepath.Join(proj, ".claude", "settings.local.json"),
+				"project": filepath.Join(proj, ".claude", "settings.json"),
+			}
+			if err := os.Mkdir(filepath.Join(proj, ".claude"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for k, body := range map[string]string{"user": c.user, "local": c.local, "project": c.project} {
+				if body == "" {
+					continue
+				}
+				if err := os.WriteFile(paths[k], []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := HooksSwitch(paths["user"], proj)
+			if s.Off != c.off || s.By != paths[c.by] || s.User != (c.by == "user") || s.UserOff != c.userOff || s.OldDiff != c.oldDiff || len(s.Loses) != c.loses {
+				t.Fatalf("got %+v", s)
+			}
+		})
+	}
+}
+
+// In the home directory the project's .claude/settings.json is the user
+// settings file; it must not be read twice as two layers.
+func TestHooksSwitchInTheHomeDirectory(t *testing.T) {
+	home := t.TempDir()
+	user := filepath.Join(home, ".claude", "settings.json")
+	if err := os.Mkdir(filepath.Dir(user), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(user, []byte(`{"disableAllHooks":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := HooksSwitch(user, home)
+	if !s.Off || !s.User || s.OldDiff || len(s.Loses) != 0 {
+		t.Fatalf("got %+v", s)
+	}
+}

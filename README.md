@@ -33,7 +33,13 @@ pellicle doctor
 
 `pellicle doctor` lists each hook as wired, wired through an old
 `status-*.sh` script, or missing, checks that the values file parses, and
-exits 1 if anything is missing or broken. `pellicle uninstall [--dry-run]`
+exits 1 if anything is missing or broken. It also reads Claude Code's
+`disableAllHooks` setting from the user settings and from the `.claude`
+folder of the directory you run it in: true in user settings is reported as
+broken (no hook runs anywhere), true for one project as a warning. Claude
+Code 2.1.353 and later let the user setting win over a project's
+`.claude/settings.json` but not over `.claude/settings.local.json`; doctor
+says so when an older version would decide the other way. `pellicle uninstall [--dry-run]`
 removes only entries whose command is exactly what `install` writes. Both
 `install` and `uninstall` keep a timestamped backup beside the settings file
 (`uninstall` leaves its backup there too), and all three take `--settings FILE`.
@@ -159,7 +165,7 @@ Beside it pellicle keeps `values.json.bak` (the previous version),
 
 `weight` is 1-5: 5 holds unless the person says otherwise, 3 is the default,
 1-2 only break ties. `pellicle values inject` (the SessionStart hook) reads the
-hook's JSON (`session_id`, `cwd`) on stdin (waiting at most 2 seconds). To try
+hook's JSON (`session_id`, `cwd`, `session_root_dir`) on stdin (waiting at most 2 seconds). To try
 it by hand:
 
 ```
@@ -253,7 +259,7 @@ directories it is told to skip.
 |---|---|
 | `PELLICLE_VALUES` | Path of the values file. |
 | `XDG_DATA_HOME` | Base directory for the default values path. |
-| `PELLICLE_VALUES_SKIP` | Colon-separated substrings; `values inject` does nothing in a working directory containing one. With `PELLICLE_ALL_PROJECTS=1` the status hooks skip those directories too. |
+| `PELLICLE_VALUES_SKIP` | Colon-separated substrings; `values inject` does nothing in a project directory containing one. With `PELLICLE_ALL_PROJECTS=1` the status hooks skip those directories too. |
 | `PELLICLE_ALL_PROJECTS` | Set to `1` to run the status report in every project: where `status-input.json` is missing, `hook prompt` asks Claude to create it. Default off. |
 | file `off` beside the values file | `values inject` does nothing while it exists. |
 | `STALE_MINUTES` | Age in minutes before `hook prompt` nudges (default 7). |
@@ -263,7 +269,15 @@ With `PELLICLE_ALL_PROJECTS=1`, every project gets `status-input.json`,
 (`git config core.excludesFile`). The other hooks stay silent in a project until
 the file exists.
 
+The project directory is the one named by `session_root_dir` in the hook's
+input: the folder the session works from, which stays the same when a shell
+`cd` moves the working directory and follows `/cd` or a worktree move. Claude
+Code versions that do not send the field (2.1.357 and older) leave pellicle
+on the hook's working directory, so there a session that has `cd`'d into a
+subdirectory stops updating its report until it returns.
+
 `values inject` appends one line per injection to `injected.jsonl` beside the
-values file: the time, the session id and the working directory. It is a
+values file: the time, the session id, the working directory and, when Claude Code
+sends it, the session's root directory. It is a
 local record of which sessions received the values, is never sent anywhere,
 and is kept under about 1 MB by dropping its oldest half.

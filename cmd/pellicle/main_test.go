@@ -358,3 +358,118 @@ func TestNoCommandHangsOnAPipeThatNeverCloses(t *testing.T) {
 		}
 	}
 }
+
+func TestInjectSkipListMatchesSessionRootDirWhenPresent(t *testing.T) {
+	p := setup(t)
+	in := func(cwd, root string) string {
+		m := map[string]string{"cwd": cwd, "session_id": "s1"}
+		if root != "" {
+			m["session_root_dir"] = root
+		}
+		b, _ := json.Marshal(m)
+		var out bytes.Buffer
+		if err := inject(bytes.NewReader(b), &out, p, "/work/", time.Unix(0, 0)); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if got := in("/home/x/proj/sub", "/home/x/work/repo"); got != "" {
+		t.Errorf("root on the skip list, cwd not: injected %s", got)
+	}
+	if got := in("/home/x/work/repo", "/home/x/proj"); got == "" {
+		t.Error("cwd on the skip list, root not: nothing injected")
+	}
+	// No field, or one that is not an absolute path: cwd decides, as before.
+	if got := in("/home/x/work/repo", ""); got != "" {
+		t.Errorf("no root, cwd on the skip list: injected %s", got)
+	}
+	if got := in("/home/x/proj", ""); got == "" {
+		t.Error("no root, cwd not on the skip list: nothing injected")
+	}
+	if got := in("/home/x/work/repo", "relative"); got != "" {
+		t.Errorf("relative root, cwd on the skip list: injected %s", got)
+	}
+	log, _ := os.ReadFile(filepath.Join(filepath.Dir(p), "injected.jsonl"))
+	lines := strings.Split(strings.TrimSpace(string(log)), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"session_root_dir":"/home/x/proj"`) || !strings.Contains(lines[0], `"cwd":"/home/x/work/repo"`) || strings.Contains(lines[1], "session_root_dir") {
+		t.Errorf("log: %s", log)
+	}
+}
+
+func TestDoctorReportsTheHooksSwitch(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PELLICLE_VALUES", filepath.Join(dir, "values.json"))
+	settings := filepath.Join(dir, "settings.json")
+	proj := t.TempDir()
+	if err := os.Mkdir(filepath.Join(proj, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(proj)
+	if code := run([]string{"install", "--settings", settings}, nil, &bytes.Buffer{}, &bytes.Buffer{}, time.Now()); code != 0 {
+		t.Fatalf("install %d", code)
+	}
+	// setKey rewrites disableAllHooks in the user settings, keeping the hooks.
+	setKey := func(v string) {
+		t.Helper()
+		b, err := os.ReadFile(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		delete(m, "disableAllHooks")
+		if v != "" {
+			m["disableAllHooks"] = json.RawMessage(v)
+		}
+		b, _ = json.Marshal(m)
+		if err := os.WriteFile(settings, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projFile := func(name, v string) {
+		t.Helper()
+		p := filepath.Join(proj, ".claude", name)
+		if v == "" {
+			_ = os.Remove(p)
+			return
+		}
+		if err := os.WriteFile(p, []byte(`{"disableAllHooks":`+v+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name                 string
+		user, local, project string
+		code                 int
+		want                 []string
+	}{
+		{"not set", "", "", "", 0, []string{"ok       hooks switch: disableAllHooks is not set"}},
+		{"user off", "true", "", "", 1, []string{"BROKEN   hooks switch", "no pellicle hook runs in any project"}},
+		{"user on", "false", "", "", 0, []string{"ok       hooks switch: disableAllHooks is false in " + settings}},
+		{"project off", "", "", "true", 0, []string{"WARNING  hooks switch", "no pellicle hook runs in this project"}},
+		{"user on over project off", "false", "", "true", 0, []string{"WARNING  hooks switch", "the user setting wins, so hooks run here", "before 2.1.353"}},
+		{"user off over project on", "true", "", "false", 1, []string{"BROKEN   hooks switch", "it wins over", "before 2.1.353"}},
+		{"local on over user off", "true", "false", "", 1, []string{"ok       hooks switch: disableAllHooks is false in", "BROKEN   hooks switch", "without its own .claude/settings.local.json"}},
+		{"local off over user on", "false", "true", "", 0, []string{"WARNING  hooks switch", "settings.local.json, so no pellicle hook runs in this project"}},
+	}
+	for _, c := range cases {
+		setKey(c.user)
+		projFile("settings.local.json", c.local)
+		projFile("settings.json", c.project)
+		var out, errb bytes.Buffer
+		code := run([]string{"doctor", "--settings", settings}, nil, &out, &errb, time.Now())
+		if code != c.code {
+			t.Errorf("%s: exit %d, want %d: %s", c.name, code, c.code, out.String())
+		}
+		for _, w := range c.want {
+			if !strings.Contains(out.String(), w) {
+				t.Errorf("%s: no %q in:\n%s", c.name, w, out.String())
+			}
+		}
+		if strings.Count(out.String(), "wired") != 6 {
+			t.Errorf("%s: hooks no longer reported wired:\n%s", c.name, out.String())
+		}
+	}
+}
