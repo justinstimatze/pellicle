@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -902,5 +903,42 @@ func TestRenderStdinGivesUpOnAPipeThatNeverCloses(t *testing.T) {
 	var errb strings.Builder
 	if code := Main([]string{"-"}, r, io.Discard, &errb); code != 1 || !strings.Contains(errb.String(), "read stdin: no input before the deadline") {
 		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+}
+
+// -dir names where the tally file lives, so the Stop hook can render for a
+// project the process is not standing in.
+func TestDirFlagLocatesTheTallyFile(t *testing.T) {
+	proj, elsewhere := t.TempDir(), t.TempDir()
+	t.Chdir(elsewhere)
+	in := filepath.Join(proj, "status-input.json")
+	if err := os.WriteFile(in, []byte(`{"context":["a"],"consequences":[{"next":"ship it","leads_to":"done"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tally := filepath.Join(proj, toolCountFile)
+	since := time.Now().Add(-10 * time.Minute).Unix()
+	if err := os.WriteFile(tally, []byte(fmt.Sprintf(`{"goal":"ship it","count":12,"since":%d}`, since)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := Main([]string{"-dir", proj, in}, nil, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "12 calls") {
+		t.Errorf("tally in -dir not shown:\n%s", out.String())
+	}
+	// A new goal resets the tally in -dir, and nothing lands in the cwd.
+	if err := os.WriteFile(in, []byte(`{"context":["a"],"consequences":[{"next":"another goal","leads_to":"done"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := Main([]string{"-dir", proj, in}, nil, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	b, _ := os.ReadFile(tally)
+	if !strings.Contains(string(b), `"goal":"another goal"`) {
+		t.Errorf("tally not reset in -dir: %s", b)
+	}
+	if es, _ := os.ReadDir(elsewhere); len(es) != 0 {
+		t.Errorf("render wrote into the working directory: %v", es)
 	}
 }

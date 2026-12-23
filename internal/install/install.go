@@ -470,3 +470,84 @@ func (o object) MarshalJSON() ([]byte, error) {
 	b.WriteByte('}')
 	return b.Bytes(), nil
 }
+
+// Switch is where Claude Code's `disableAllHooks` setting stands for one
+// project: whether hooks are off there, which file decides, and the files
+// that say the opposite and lose.
+type Switch struct {
+	Off      bool     // hooks are turned off in this project
+	By       string   // the settings file that decides; empty when none sets it
+	User     bool     // By is the user settings file, so every project is affected
+	Loses    []string // files that set the opposite value and are overridden
+	OldDiff  bool     // Claude Code before 2.1.353 decides the other way
+	UserOff  bool     // the user settings file sets it true, whoever decides here
+	UserFile string   // the user settings file that was read
+}
+
+// HooksSwitch reads `disableAllHooks` from the user settings file and from
+// the project's .claude/settings.local.json and .claude/settings.json. Since
+// Claude Code 2.1.353 the order is: settings.local.json, then user settings,
+// then the project's settings.json. Before that, the project's settings.json
+// came ahead of user settings; OldDiff marks the cases where that changes
+// the answer. Managed settings are not read. A file that is missing, does
+// not parse, or holds a non-boolean value counts as not setting it.
+func HooksSwitch(user, projectDir string) Switch {
+	user = resolve(user)
+	get := func(path string) (bool, bool) {
+		if path == "" {
+			return false, false
+		}
+		root, err := read(path)
+		if err != nil {
+			return false, false
+		}
+		raw, ok := root.get("disableAllHooks")
+		if !ok {
+			return false, false
+		}
+		var v bool
+		if json.Unmarshal(raw, &v) != nil {
+			return false, false
+		}
+		return v, true
+	}
+	projectFile := func(name string) string {
+		if projectDir == "" {
+			return ""
+		}
+		p := filepath.Join(projectDir, ".claude", name)
+		// In the home directory this is the user settings file itself.
+		if a, err := os.Stat(p); err == nil {
+			if b, err := os.Stat(user); err == nil && os.SameFile(a, b) {
+				return ""
+			}
+		}
+		return p
+	}
+	type layer struct {
+		path string
+		off  bool
+		set  bool
+	}
+	local := layer{path: projectFile("settings.local.json")}
+	usr := layer{path: user}
+	proj := layer{path: projectFile("settings.json")}
+	local.off, local.set = get(local.path)
+	usr.off, usr.set = get(usr.path)
+	proj.off, proj.set = get(proj.path)
+
+	s := Switch{UserOff: usr.set && usr.off, UserFile: user}
+	for _, l := range []layer{local, usr, proj} {
+		switch {
+		case !l.set:
+		case s.By == "":
+			s.Off, s.By, s.User = l.off, l.path, l.path == usr.path
+		case l.off != s.Off:
+			s.Loses = append(s.Loses, l.path)
+		}
+	}
+	// The old order only differs when user settings decide and the project's
+	// settings.json says the opposite.
+	s.OldDiff = s.User && proj.set && proj.off != usr.off
+	return s
+}

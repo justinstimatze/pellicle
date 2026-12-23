@@ -2,7 +2,8 @@
 // Each reads the hook's JSON on stdin and writes the hook output on stdout.
 // None can fail: any internal error (or panic) ends in no output and exit 0,
 // so a hook never blocks a session. Hooks only act in a project that has
-// opted in by having a status-input.json in its working directory.
+// opted in by having a status-input.json in its project directory: the
+// session's root when Claude Code names it, else the working directory.
 package hook
 
 import (
@@ -21,7 +22,7 @@ import (
 	"github.com/justinstimatze/pellicle/internal/lint"
 	"github.com/justinstimatze/pellicle/internal/render"
 	"github.com/justinstimatze/pellicle/internal/statusdata"
-	"github.com/justinstimatze/pellicle/internal/stdin"
+	hookin "github.com/justinstimatze/pellicle/internal/stdin"
 	"github.com/justinstimatze/pellicle/internal/values"
 )
 
@@ -38,8 +39,8 @@ const (
 // skipping its increment.
 var countLockWait = time.Second
 
-// Run runs the named hook in the working directory and reports whether the
-// name is known. It never returns an error and never panics.
+// Run runs the named hook in the session's project directory (see
+// projectDir) and reports whether the name is known. It never returns an error and never panics.
 func Run(name string, stdin io.Reader, stdout io.Writer) (known bool) {
 	var fn func(io.Reader, io.Writer, string) error
 	switch name {
@@ -57,15 +58,42 @@ func Run(name string, stdin io.Reader, stdout io.Writer) (known bool) {
 		return false
 	}
 	defer func() { _ = recover() }()
-	cwd, err := os.Getwd()
-	if err != nil {
+	// Read the input once: the project directory comes from it, and the
+	// gates read their tool call from the same bytes.
+	var raw json.RawMessage
+	_ = hookin.Decode(stdin, hookin.Hook, &raw)
+	dir := projectDir(raw)
+	if dir == "" {
 		return true
 	}
 	var buf bytes.Buffer
-	if fn(stdin, &buf, cwd) == nil {
+	if fn(bytes.NewReader(raw), &buf, dir) == nil {
 		_, _ = stdout.Write(buf.Bytes())
 	}
 	return true
+}
+
+// projectDir picks the directory a hook keeps its per-project files in.
+// Claude Code versions that send `session_root_dir` in the hook input name
+// the folder the session works from there; it stays put when a shell `cd`
+// moves `cwd`, and follows /cd and a worktree move. It is used when it is an
+// absolute path to a directory. Otherwise (an older Claude Code, no input, a
+// path that is gone) the hook's own working directory is used, as before the
+// field existed. Empty means neither could be found.
+func projectDir(input []byte) string {
+	var in struct {
+		Root string `json:"session_root_dir"`
+	}
+	if json.Unmarshal(input, &in) == nil && filepath.IsAbs(in.Root) {
+		if fi, err := os.Stat(in.Root); err == nil && fi.IsDir() {
+			return filepath.Clean(in.Root)
+		}
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return cwd
 }
 
 // allProjects is the opt-in switch: with PELLICLE_ALL_PROJECTS=1 the prompt
@@ -129,7 +157,7 @@ func stop(_ io.Reader, out io.Writer, cwd string) error {
 	reason := ""
 	if hasRealContent(input) || !parses(input) {
 		var stderr bytes.Buffer
-		if render.Main([]string{"-out", status, input}, nil, io.Discard, &stderr) == 0 {
+		if render.Main([]string{"-dir", cwd, "-out", status, input}, nil, io.Discard, &stderr) == 0 {
 			return emitStatus(out, status, "")
 		}
 		reason = strings.TrimPrefix(strings.TrimSpace(stderr.String()), "pellicle status render: ")
@@ -142,7 +170,7 @@ func stop(_ io.Reader, out io.Writer, cwd string) error {
 	if err != nil {
 		return err
 	}
-	render.Main([]string{"-out", status, "-"}, bytes.NewReader(b), io.Discard, io.Discard)
+	render.Main([]string{"-dir", cwd, "-out", status, "-"}, bytes.NewReader(b), io.Discard, io.Discard)
 	return emitStatus(out, status, reason)
 }
 
@@ -296,7 +324,7 @@ func bashGate(in io.Reader, out io.Writer, cwd string) error {
 			Command string `json:"command"`
 		} `json:"tool_input"`
 	}
-	if stdin.Decode(in, stdin.Hook, &call) != nil || call.ToolInput.Command == "" {
+	if hookin.Decode(in, hookin.Hook, &call) != nil || call.ToolInput.Command == "" {
 		return nil
 	}
 	b, err := os.ReadFile(input)
@@ -355,7 +383,7 @@ func text(v any) string {
 // tool call in every project, so it is the hot path. It increments `count`
 // in .pellicle-tool-count.json, the raw material behind render's "N calls,
 // Xm" tally; render alone decides when a goal is new and resets the counter.
-// It does not read stdin. A malformed count file is left untouched (render
+// It reads stdin only (in Run) to find the project directory. A malformed count file is left untouched (render
 // repairs it on the next render of a new goal). The read-modify-write runs
 // under a flock on .pellicle-tool-count.json.lock; when the lock is not
 // free within countLockWait the increment is skipped rather than blocking
@@ -436,7 +464,7 @@ func contentGate(in io.Reader, out io.Writer, cwd string) error {
 			FilePath string `json:"file_path"`
 		} `json:"tool_input"`
 	}
-	if stdin.Decode(in, stdin.Hook, &call) != nil || call.ToolInput.FilePath != input {
+	if hookin.Decode(in, hookin.Hook, &call) != nil || call.ToolInput.FilePath != input {
 		return nil
 	}
 	d, err := lint.Load(input)

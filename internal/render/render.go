@@ -217,8 +217,9 @@ func expireStaleConsequence(d statusdata.StatusData, tc toolCount) statusdata.St
 	return d
 }
 
-// toolCountFile is relative to the working directory, not to -out: it is the
-// same literal path `pellicle hook tool-count` reads and writes.
+// toolCountFile is looked up in -dir, else the working directory, never
+// beside -out: it is the file `pellicle hook tool-count` reads and writes,
+// and the Stop hook passes that hook's project directory as -dir.
 const toolCountFile = ".pellicle-tool-count.json"
 
 // readToolCount reads the sidecar at path. A missing or malformed file gives
@@ -493,6 +494,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("status render", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	out := fs.String("out", "", "output path (default: stdout)")
+	dir := fs.String("dir", "", "directory holding "+toolCountFile+" (default: the working directory)")
 	initFlag := fs.Bool("init", false, "write a starter status-input.json to the current directory and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -558,17 +560,18 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	d = capStatusData(d)
 
 	// The tally needs a current goal, so it is computed only when there is a
-	// Consequence. The count file is read from the working directory (see
-	// toolCountFile).
+	// Consequence. The count file is read from -dir, else the working
+	// directory (see toolCountFile).
 	var toolTally string
 	var tc toolCount
 	if len(d.Consequences) > 0 {
 		now := time.Now().Unix()
 		goal := d.Consequences[len(d.Consequences)-1].Next
 		var err error
-		tc, err = loadToolTally(toolCountFile, goal, now)
+		countPath := filepath.Join(*dir, toolCountFile)
+		tc, err = loadToolTally(countPath, goal, now)
 		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "pellicle status render: write %s: %v\n", toolCountFile, err)
+			_, _ = fmt.Fprintf(stderr, "pellicle status render: write %s: %v\n", countPath, err)
 		}
 		d = expireStaleConsequence(d, tc)
 		if len(d.Consequences) > 0 {
