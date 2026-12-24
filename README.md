@@ -244,7 +244,7 @@ binary by absolute path.
 |---|---|---|
 | `SessionStart` | `pellicle values inject` | Injects the values list. Skipped by the settings below. |
 | `Stop` | `pellicle hook stop` | Re-renders `status.txt` and shows it as `systemMessage`. |
-| `UserPromptSubmit` | `pellicle hook prompt` | Reminds Claude to update `status-input.json` once it is older than `STALE_MINUTES`. |
+| `UserPromptSubmit` | `pellicle hook prompt` | Reminds Claude to update `status-input.json` on every prompt while it is older than `STALE_MINUTES`. |
 | `PreToolUse` (`Bash`) | `pellicle hook bash-gate` | Asks for confirmation on the command a risky consequence names. |
 | `PostToolUse` | `pellicle hook tool-count` | Increments the tool-call count (under a short lock; skipped, not waited for, if the lock stays busy). |
 | `PostToolUse` (`Edit\|Write`) | `pellicle hook content-gate` | After an edit to `status-input.json`, tells Claude what render will refuse and which fields are over budget or cite an unknown value. Never blocks. |
@@ -276,7 +276,7 @@ checkout, nothing asks; create the file yourself to turn the report on there.
 The project directory is the one named by `session_root_dir` in the hook's
 input: the folder the session works from, which stays the same when a shell
 `cd` moves the working directory and follows `/cd` or a worktree move. Claude
-Code versions that do not send the field (2.1.358 and older) still set
+Code versions that do not send the field still set
 `$CLAUDE_PROJECT_DIR` for hooks, which a shell `cd` does not move either, so
 pellicle uses that next, and the hook's working directory last. On those
 versions the report stays with the folder the session started in after `/cd`
