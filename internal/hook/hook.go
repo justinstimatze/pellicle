@@ -296,13 +296,17 @@ func ownFile(line string) bool {
 	return false
 }
 
-// prompt is the UserPromptSubmit hook: it nudges Claude to refresh
-// status.txt when it is missing or older than STALE_MINUTES (default 7).
+// prompt is the UserPromptSubmit hook: it nudges Claude to update
+// status-input.json when that is older than STALE_MINUTES (default 7), or
+// when no report has been rendered yet. The age is the input's, not
+// status.txt's: the Stop hook rewrites status.txt every turn, so its age only
+// says when the last turn ended.
 func prompt(_ io.Reader, out io.Writer, cwd string) error {
 	if skipped(cwd) {
 		return nil
 	}
-	if !exists(filepath.Join(cwd, statusInputName)) {
+	input := filepath.Join(cwd, statusInputName)
+	if !exists(input) {
 		if !allProjects() || !isRepo(cwd) {
 			return nil
 		}
@@ -313,12 +317,18 @@ func prompt(_ io.Reader, out io.Writer, cwd string) error {
 	if n, err := strconv.Atoi(os.Getenv("STALE_MINUTES")); err == nil && n >= 0 {
 		stale = n
 	}
-	if fi, err := os.Stat(filepath.Join(cwd, statusFileName)); err == nil {
+	msg := "pellicle: status-input.json has not been rendered yet."
+	if exists(filepath.Join(cwd, statusFileName)) {
+		fi, err := os.Stat(input)
+		if err != nil {
+			return nil
+		}
 		if time.Since(fi.ModTime()) < time.Duration(stale)*time.Minute {
 			return nil
 		}
+		msg = fmt.Sprintf("pellicle: status-input.json hasn't been updated in %d+ min.", stale)
 	}
-	msg := fmt.Sprintf("pellicle: status.txt hasn't been refreshed in %d+ min. If this turn does anything worth reflecting (a decision, a fix, a milestone), update status-input.json with real content before finishing; the Stop hook renders it. %s", stale, SchemaReminder)
+	msg += " If this turn does anything worth reflecting (a decision, a fix, a milestone), update status-input.json with real content before finishing; the Stop hook renders it. " + SchemaReminder
 	return emit(out, hookOutput("UserPromptSubmit", "additionalContext", msg))
 }
 

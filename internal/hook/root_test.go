@@ -65,7 +65,7 @@ func TestSessionRootDirKeysEveryHookOnTheRoot(t *testing.T) {
 	if got := run(t, "bash-gate", input(t, sub, root, map[string]string{"command": "git push --force"})); !strings.Contains(got, `"permissionDecision":"ask"`) {
 		t.Errorf("bash-gate did not read the root's status-input.json: %q", got)
 	}
-	if got := run(t, "prompt", input(t, sub, root, nil)); !strings.Contains(got, "status.txt hasn't been refreshed") {
+	if got := run(t, "prompt", input(t, sub, root, nil)); !strings.Contains(got, "status-input.json has not been rendered yet") {
 		t.Errorf("prompt did not nudge for the root: %q", got)
 	}
 	bad := filepath.Join(root, statusInputName)
@@ -129,7 +129,7 @@ func TestClaudeProjectDirKeysEveryHookOnTheRoot(t *testing.T) {
 	if got := run(t, "bash-gate", input(t, sub, "", map[string]string{"command": "git push --force"})); !strings.Contains(got, `"permissionDecision":"ask"`) {
 		t.Errorf("bash-gate: %q", got)
 	}
-	if got := run(t, "prompt", input(t, sub, "", nil)); !strings.Contains(got, "status.txt hasn't been refreshed") {
+	if got := run(t, "prompt", input(t, sub, "", nil)); !strings.Contains(got, "status-input.json has not been rendered yet") {
 		t.Errorf("prompt: %q", got)
 	}
 	if got := run(t, "stop", input(t, sub, "", nil)); !strings.Contains(got, "systemMessage") {

@@ -165,15 +165,15 @@ func TestToolCount(t *testing.T) {
 func TestPrompt(t *testing.T) {
 	old := time.Now().Add(-8 * time.Minute)
 	cases := []struct {
-		name      string
-		input     bool
-		statusAge *time.Time
-		env       string
-		nudge     bool
-		mins      string
+		name     string
+		input    bool
+		inputAge *time.Time // nil: no status.txt either
+		env      string
+		nudge    bool
+		mins     string
 	}{
 		{"no opt-in", false, nil, "", false, ""},
-		{"no status.txt", true, nil, "", true, "7+"},
+		{"no status.txt", true, nil, "", true, ""},
 		{"fresh", true, ptr(time.Now()), "", false, ""},
 		{"stale", true, &old, "", true, "7+"},
 		{"custom threshold", true, &old, "10", false, ""},
@@ -186,12 +186,12 @@ func TestPrompt(t *testing.T) {
 			in = `{}`
 		}
 		dir := project(t, in)
-		if c.statusAge != nil {
-			p := filepath.Join(dir, statusFileName)
-			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		if c.inputAge != nil {
+			// status.txt is always fresh: the Stop hook rewrites it every turn.
+			if err := os.WriteFile(filepath.Join(dir, statusFileName), []byte("x"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chtimes(p, *c.statusAge, *c.statusAge); err != nil {
+			if err := os.Chtimes(filepath.Join(dir, statusInputName), *c.inputAge, *c.inputAge); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -208,9 +208,29 @@ func TestPrompt(t *testing.T) {
 			t.Fatalf("%s: %q: %v", c.name, got, err)
 		}
 		h := m["hookSpecificOutput"]
-		if h["hookEventName"] != "UserPromptSubmit" || !strings.Contains(h["additionalContext"], "refreshed in "+c.mins+" min") || !strings.Contains(h["additionalContext"], "update status-input.json") || !strings.Contains(h["additionalContext"], `"<value name>: took X over Y"`) {
+		lead := "has not been rendered yet"
+		if c.mins != "" {
+			lead = "updated in " + c.mins + " min"
+		}
+		if h["hookEventName"] != "UserPromptSubmit" || !strings.Contains(h["additionalContext"], lead) || !strings.Contains(h["additionalContext"], "update status-input.json") || !strings.Contains(h["additionalContext"], `"<value name>: took X over Y"`) {
 			t.Errorf("%s: %v", c.name, h)
 		}
+	}
+}
+
+// A turn that ends without touching status-input.json must not count as a
+// refresh, or a session with quick turns is never reminded.
+func TestStopDoesNotSilenceThePromptReminder(t *testing.T) {
+	dir := project(t, `{"context":["old fact"]}`)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, statusInputName), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, "stop", `{}`); !strings.Contains(got, "old fact") {
+		t.Fatalf("stop printed %q", got)
+	}
+	if got := run(t, "prompt", `{}`); !strings.Contains(got, "status-input.json hasn't been updated in 7+ min") {
+		t.Errorf("prompt after stop printed %q", got)
 	}
 }
 
