@@ -14,6 +14,10 @@ Versions come from `git describe --tags` (see `Makefile`).
 - The report header shows when `status-input.json` was last written, with the
   date when that was not today. It used to show the time of the render, so old
   content read as this turn's report.
+- `pellicle install`, `uninstall` and `doctor` use the settings file in
+  `$CLAUDE_CONFIG_DIR` when it is set, as Claude Code does. They always used
+  `~/.claude/settings.json`, so hooks installed there never ran. To remove
+  those, run `pellicle uninstall --settings ~/.claude/settings.json`.
 
 ### Changed
 

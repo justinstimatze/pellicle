@@ -236,8 +236,9 @@ PATH, in `$GOBIN` or in `~/go/bin`.
 
 ## Hooks
 
-`pellicle install` merges these into `~/.claude/settings.json`, each running
-the installed binary by absolute path.
+`pellicle install` merges these into `~/.claude/settings.json` (or
+`$CLAUDE_CONFIG_DIR/settings.json` when that is set), each running the installed
+binary by absolute path.
 
 | Event | Command | What it does |
 |---|---|---|

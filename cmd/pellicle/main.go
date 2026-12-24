@@ -285,6 +285,16 @@ func isGoBuildPath(bin string) bool {
 	return false
 }
 
+// claudeConfigDir is the folder Claude Code reads user settings from:
+// CLAUDE_CONFIG_DIR when set, else ~/.claude.
+func claudeConfigDir() string {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".claude")
+}
+
 // settingsCmd runs install, uninstall or doctor against Claude Code's user
 // settings. The hooks all run this binary by its absolute path, so nothing
 // depends on where a checkout lives.
@@ -295,8 +305,7 @@ func settingsCmd(name string, args []string, stdout, stderr io.Writer, now time.
 	if name != "doctor" {
 		dry = fs.Bool("dry-run", false, "print what would change, change nothing")
 	}
-	home, _ := os.UserHomeDir()
-	settings := fs.String("settings", filepath.Join(home, ".claude", "settings.json"), "settings file")
+	settings := fs.String("settings", filepath.Join(claudeConfigDir(), "settings.json"), "settings file")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		return 2
 	}
