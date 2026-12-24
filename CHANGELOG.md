@@ -5,13 +5,27 @@ Versions come from `git describe --tags` (see `Makefile`).
 
 ## [Unreleased]
 
+### Fixed
+
+- `hook prompt` measures the age of `status-input.json`, not of `status.txt`.
+  The Stop hook rewrites `status.txt` every turn, so a session with short gaps
+  between turns was never reminded, however old the content was. The reminder
+  now repeats on each prompt until the file is updated.
+- The report header shows when `status-input.json` was last written, with the
+  date when that was not today. It used to show the time of the render, so old
+  content read as this turn's report.
+- `pellicle install`, `uninstall` and `doctor` use the settings file in
+  `$CLAUDE_CONFIG_DIR` when it is set, as Claude Code does. They always used
+  `~/.claude/settings.json`, so hooks installed there never ran. To remove
+  those, run `pellicle uninstall --settings ~/.claude/settings.json`.
+
 ### Changed
 
 - The status hooks keep `status-input.json`, `status.txt` and the tally in
   the directory named by `session_root_dir` in the hook's input when Claude
   Code sends it, and `values inject` matches `PELLICLE_VALUES_SKIP` against
   it. A shell `cd` into a subdirectory no longer makes a session lose its
-  report. Without the field (Claude Code 2.1.357 and older), or when it is
+  report. Without the field (Claude Code 2.1.358 and older), or when it is
   not an absolute path to a directory, `$CLAUDE_PROJECT_DIR` is used on the
   same terms, and the working directory only after that. In those versions
   the report stays with the starting folder after `/cd` or a worktree move.

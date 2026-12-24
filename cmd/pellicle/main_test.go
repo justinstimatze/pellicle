@@ -485,3 +485,39 @@ func TestDoctorReportsTheHooksSwitch(t *testing.T) {
 		}
 	}
 }
+
+// With CLAUDE_CONFIG_DIR set, Claude Code does not read ~/.claude/settings.json,
+// so hooks written there would never run.
+func TestSettingsFollowClaudeConfigDir(t *testing.T) {
+	home, conf := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PELLICLE_VALUES", filepath.Join(home, "values.json"))
+	t.Chdir(t.TempDir())
+	inHome := filepath.Join(home, ".claude", "settings.json")
+	inConf := filepath.Join(conf, "settings.json")
+	cmd := func(name string) (int, string) {
+		var out, errb bytes.Buffer
+		code := run([]string{name}, nil, &out, &errb, time.Now())
+		return code, out.String() + errb.String()
+	}
+
+	t.Setenv("CLAUDE_CONFIG_DIR", conf)
+	if code, out := cmd("install"); code != 0 || !strings.Contains(out, "Added 6 hooks to "+inConf) {
+		t.Fatalf("install: %d %s", code, out)
+	}
+	if _, err := os.Stat(inHome); err == nil {
+		t.Error("install wrote ~/.claude/settings.json with CLAUDE_CONFIG_DIR set")
+	}
+	if code, out := cmd("doctor"); code != 0 {
+		t.Errorf("doctor: %d %s", code, out)
+	}
+	if code, out := cmd("uninstall"); code != 0 || !strings.Contains(out, "removed 6 from "+inConf) {
+		t.Errorf("uninstall: %d %s", code, out)
+	}
+
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	if code, out := cmd("install"); code != 0 || !strings.Contains(out, "Added 6 hooks to "+inHome) {
+		t.Errorf("install without the variable: %d %s", code, out)
+	}
+}

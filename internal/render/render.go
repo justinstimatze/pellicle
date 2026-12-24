@@ -397,11 +397,11 @@ func cappedContributions(d statusdata.StatusData) []statusdata.Contribution {
 }
 
 // render renders d as markdown, the format of status.txt: a header line
-// (timestamp and over-budget count), then Context, Contributions and
-// Consequences. toolTally is pre-formatted and, when non-empty, appended to
+// (when the content was written, and the over-budget count), then Context,
+// Contributions and Consequences. toolTally is pre-formatted and, when non-empty, appended to
 // the last Consequence shown. render never reads the tool-count file itself;
 // Main decides whether there is a tally.
-func render(d statusdata.StatusData, toolTally string) (string, error) {
+func render(d statusdata.StatusData, toolTally string, written time.Time) (string, error) {
 	var b strings.Builder
 
 	context := d.Context
@@ -461,8 +461,18 @@ func render(d statusdata.StatusData, toolTally string) (string, error) {
 		diag = fmt.Sprintf(" — %d %s over budget", over, word)
 	}
 
-	header := fmt.Sprintf("### pellicle — updated %s%s\n\n", time.Now().Format("15:04:05"), diag)
+	header := fmt.Sprintf("### pellicle — updated %s%s\n\n", formatWritten(written, time.Now()), diag)
 	return header + b.String(), nil
+}
+
+// formatWritten renders when the content was written: the time of day, with
+// the date in front when that was not today.
+func formatWritten(written, now time.Time) string {
+	written = written.In(now.Location())
+	if written.Format(time.DateOnly) != now.Format(time.DateOnly) {
+		return written.Format("2006-01-02 15:04:05")
+	}
+	return written.Format("15:04:05")
 }
 
 // initTemplate is the placeholder scaffold written by -init. `risky` and
@@ -546,6 +556,15 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail("read input: %v", err)
 	}
+	// The header dates the content, not this render: the Stop hook renders
+	// every turn, including turns that left the file alone. Stdin has no
+	// date, so it counts as written now.
+	written := time.Now()
+	if inputPath != "" {
+		if fi, err := os.Stat(inputPath); err == nil {
+			written = fi.ModTime()
+		}
+	}
 
 	var d statusdata.StatusData
 	if err := json.Unmarshal(raw, &d); err != nil {
@@ -579,7 +598,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	rendered, err := render(d, toolTally)
+	rendered, err := render(d, toolTally, written)
 	if err != nil {
 		return fail("%v", err)
 	}

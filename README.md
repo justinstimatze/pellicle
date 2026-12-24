@@ -102,7 +102,9 @@ form `<value name>: took X over Y`, for example
 Claude rewrites during the turn, and shows it once as the hook's
 `systemMessage`. With no content yet, the report is git facts (branch,
 uncommitted count, last commit); if git does not answer within 2 seconds the
-report leaves them out.
+report leaves them out. The time in the header is when `status-input.json` was
+last written, with the date when that was not today, so a turn that did not
+touch the file shows an old time.
 
 ## Content model
 
@@ -234,14 +236,15 @@ PATH, in `$GOBIN` or in `~/go/bin`.
 
 ## Hooks
 
-`pellicle install` merges these into `~/.claude/settings.json`, each running
-the installed binary by absolute path.
+`pellicle install` merges these into `~/.claude/settings.json` (or
+`$CLAUDE_CONFIG_DIR/settings.json` when that is set), each running the installed
+binary by absolute path.
 
 | Event | Command | What it does |
 |---|---|---|
 | `SessionStart` | `pellicle values inject` | Injects the values list. Skipped by the settings below. |
 | `Stop` | `pellicle hook stop` | Re-renders `status.txt` and shows it as `systemMessage`. |
-| `UserPromptSubmit` | `pellicle hook prompt` | Reminds Claude to refresh `status.txt` once it is older than `STALE_MINUTES`. |
+| `UserPromptSubmit` | `pellicle hook prompt` | Reminds Claude to update `status-input.json` on every prompt while it is older than `STALE_MINUTES`. |
 | `PreToolUse` (`Bash`) | `pellicle hook bash-gate` | Asks for confirmation on the command a risky consequence names. |
 | `PostToolUse` | `pellicle hook tool-count` | Increments the tool-call count (under a short lock; skipped, not waited for, if the lock stays busy). |
 | `PostToolUse` (`Edit\|Write`) | `pellicle hook content-gate` | After an edit to `status-input.json`, tells Claude what render will refuse and which fields are over budget or cite an unknown value. Never blocks. |
@@ -262,7 +265,7 @@ directories it is told to skip.
 | `PELLICLE_VALUES_SKIP` | Colon-separated substrings; `values inject` does nothing in a project directory containing one. With `PELLICLE_ALL_PROJECTS=1` the status hooks skip those directories too. |
 | `PELLICLE_ALL_PROJECTS` | Set to `1` to run the status report in every git checkout: where the project directory has a `.git` but no `status-input.json`, `hook prompt` asks Claude to create it. Default off. |
 | file `off` beside the values file | `values inject` does nothing while it exists. |
-| `STALE_MINUTES` | Age in minutes before `hook prompt` nudges (default 7). |
+| `STALE_MINUTES` | Age of `status-input.json` in minutes before `hook prompt` nudges (default 7). |
 
 With `PELLICLE_ALL_PROJECTS=1`, every git checkout gets `status-input.json`,
 `status.txt` and the tally files, so put them in your global gitignore
@@ -273,7 +276,7 @@ checkout, nothing asks; create the file yourself to turn the report on there.
 The project directory is the one named by `session_root_dir` in the hook's
 input: the folder the session works from, which stays the same when a shell
 `cd` moves the working directory and follows `/cd` or a worktree move. Claude
-Code versions that do not send the field (2.1.357 and older) still set
+Code versions that do not send the field still set
 `$CLAUDE_PROJECT_DIR` for hooks, which a shell `cd` does not move either, so
 pellicle uses that next, and the hook's working directory last. On those
 versions the report stays with the folder the session started in after `/cd`

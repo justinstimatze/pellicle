@@ -36,7 +36,7 @@ func TestRenderTruncatesLongContextLine(t *testing.T) {
 		words = append(words, fmt.Sprintf("word%d", i))
 	}
 	long := strings.Join(words, " ")
-	out, err := render(statusdata.StatusData{Context: []string{long}}, "")
+	out, err := render(statusdata.StatusData{Context: []string{long}}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestRenderTruncatesLongContextLine(t *testing.T) {
 }
 
 func TestRenderDiagnosticSilentWhenNothingOverBudget(t *testing.T) {
-	out, err := render(statusdata.StatusData{Context: []string{"a short settled fact"}}, "")
+	out, err := render(statusdata.StatusData{Context: []string{"a short settled fact"}}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestRenderDiagnosticCountsFieldsAboutToBeTruncated(t *testing.T) {
 	}
 	long := strings.Join(words, " ")
 	d := statusdata.StatusData{Context: []string{long}, Consequences: []statusdata.Consequence{{Next: long, LeadsTo: "x"}}}
-	out, err := render(d, "")
+	out, err := render(d, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestRenderContextCap(t *testing.T) {
 	for i := 0; i < 15; i++ {
 		lines = append(lines, "line "+string(rune('a'+i)))
 	}
-	out, err := render(statusdata.StatusData{Context: lines}, "")
+	out, err := render(statusdata.StatusData{Context: lines}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestRenderContributionsCap(t *testing.T) {
 			Pushing:  []string{"p"}, Constraining: []string{"c"}, Durability: "durable",
 		})
 	}
-	out, err := render(statusdata.StatusData{Contributions: cs}, "")
+	out, err := render(statusdata.StatusData{Contributions: cs}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestRenderShowsPushingAndConstraining(t *testing.T) {
 	cs := []statusdata.Contribution{
 		{Decision: "d1", Pushing: []string{"ships faster"}, Constraining: []string{"only two hours before the demo"}, Durability: "durable"},
 	}
-	out, err := render(statusdata.StatusData{Contributions: cs}, "")
+	out, err := render(statusdata.StatusData{Contributions: cs}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestRenderKeepsOnlyFirstFactorPerDirection(t *testing.T) {
 	cs := []statusdata.Contribution{
 		{Decision: "d1", Pushing: []string{"factor A", "factor B"}, Constraining: []string{"limit X", "limit Y"}, Durability: "durable"},
 	}
-	out, err := render(statusdata.StatusData{Contributions: cs}, "")
+	out, err := render(statusdata.StatusData{Contributions: cs}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestRenderCapsFactorsPerList(t *testing.T) {
 		pushing = append(pushing, fmt.Sprintf("factor%d", i))
 	}
 	cs := []statusdata.Contribution{{Decision: "d", Pushing: pushing, Constraining: []string{"c"}, Durability: "durable"}}
-	out, err := render(statusdata.StatusData{Contributions: cs}, "")
+	out, err := render(statusdata.StatusData{Contributions: cs}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestRenderRiskyConsequenceUsesWarningGlyph(t *testing.T) {
 		{Next: "routine cleanup", LeadsTo: "l"},
 		{Next: "force-push to main", LeadsTo: "l", Risky: true},
 	}
-	out, err := render(statusdata.StatusData{Consequences: cs}, "")
+	out, err := render(statusdata.StatusData{Consequences: cs}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestRenderAcceptsRiskyCommandWithoutDisplayingIt(t *testing.T) {
 	cs := []statusdata.Consequence{
 		{Next: "force-push to main", LeadsTo: "l", Risky: true, RiskyCommand: "push --force"},
 	}
-	out, err := render(statusdata.StatusData{Consequences: cs}, "")
+	out, err := render(statusdata.StatusData{Consequences: cs}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestRenderConsequencesCap(t *testing.T) {
 	for i := 0; i < maxConsequences+3; i++ {
 		cs = append(cs, statusdata.Consequence{Next: "next " + string(rune('a'+i)), LeadsTo: "leads to"})
 	}
-	out, err := render(statusdata.StatusData{Consequences: cs}, "")
+	out, err := render(statusdata.StatusData{Consequences: cs}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +425,7 @@ func TestLoadToolTallyThenRenderEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	tally := formatToolTally(tc.Count, now-tc.Since)
-	out, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: "ship the tally", LeadsTo: "l"}}}, tally)
+	out, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: "ship the tally", LeadsTo: "l"}}}, tally, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func TestRenderAppendsToolTallyToLastConsequenceOnly(t *testing.T) {
 		{Next: "first next", LeadsTo: "l1"},
 		{Next: "second next", LeadsTo: "l2"},
 	}
-	out, err := render(statusdata.StatusData{Consequences: cs}, "  — 14 calls, 23m")
+	out, err := render(statusdata.StatusData{Consequences: cs}, "  — 14 calls, 23m", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,11 +507,11 @@ func TestRenderReservesRoomForToolTallyWhenTruncatingNext(t *testing.T) {
 	// the character cap.
 	next := "commit wiring drivers/constraints into -headline (headlineLines reorder, tests, README, CHANGELOG), then make install and git push"
 
-	withoutTally, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: next, LeadsTo: "l"}}}, "")
+	withoutTally, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: next, LeadsTo: "l"}}}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	withTally, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: next, LeadsTo: "l"}}}, "  — 50 calls, 566m")
+	withTally, err := render(statusdata.StatusData{Consequences: []statusdata.Consequence{{Next: next, LeadsTo: "l"}}}, "  — 50 calls, 566m", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +534,7 @@ func TestRenderReservesRoomForToolTallyWhenTruncatingNext(t *testing.T) {
 
 func TestRenderOmitsToolTallyWhenEmpty(t *testing.T) {
 	cs := []statusdata.Consequence{{Next: "only next", LeadsTo: "l"}}
-	out, err := render(statusdata.StatusData{Consequences: cs}, "")
+	out, err := render(statusdata.StatusData{Consequences: cs}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -841,7 +841,7 @@ func TestRenderLegacyInputWithRemovedKeys(t *testing.T) {
 	if err := json.Unmarshal([]byte(old), &d); err != nil {
 		t.Fatalf("old input with removed keys failed to load: %v", err)
 	}
-	out, err := render(d, "")
+	out, err := render(d, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -940,5 +940,42 @@ func TestDirFlagLocatesTheTallyFile(t *testing.T) {
 	}
 	if es, _ := os.ReadDir(elsewhere); len(es) != 0 {
 		t.Errorf("render wrote into the working directory: %v", es)
+	}
+}
+
+// The Stop hook renders every turn, so the header must date the content, not
+// the render: old content under a fresh time reads as this turn's report.
+func TestHeaderDatesTheInputFile(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "status-input.json")
+	if err := os.WriteFile(in, []byte(`{"context":["a"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	written := time.Now().Add(-72 * time.Hour)
+	if err := os.Chtimes(in, written, written); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := Main([]string{"-dir", dir, in}, nil, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if want := "updated " + written.Format("2006-01-02 15:04:05") + "\n"; !strings.Contains(out.String(), want) {
+		t.Errorf("missing %q in:\n%s", want, out.String())
+	}
+}
+
+func TestFormatWritten(t *testing.T) {
+	now := time.Date(2030, 5, 2, 0, 10, 0, 0, time.UTC)
+	for _, c := range []struct {
+		written time.Time
+		want    string
+	}{
+		{now.Add(-5 * time.Minute), "00:05:00"},
+		{now.Add(-20 * time.Minute), "2030-05-01 23:50:00"},
+		{now.Add(-5 * time.Minute).In(time.FixedZone("west", -8*3600)), "00:05:00"},
+	} {
+		if got := formatWritten(c.written, now); got != c.want {
+			t.Errorf("formatWritten(%v) = %q, want %q", c.written, got, c.want)
+		}
 	}
 }
